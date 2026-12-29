@@ -143,7 +143,7 @@ final class Session: NSObject {
         for (j, p) in look.sample?.joints ?? [:] { joints[j.rawValue] = p.position.list + [Double(p.confidence)] }
         log.add("look", look.time, [
             "late": now - look.time, "ms": look.readMs, "ratio": look.ratio, "palmPx": look.sample?.palmPixels,
-            "lidar": look.lidar, "palm": look.palmDepth, "usedLidar": look.usedLidar, "hand": look.hand?.world.list,
+            "lidars": look.lidar.map(Double.init), "looks": look.looksDepth, "depth": look.depth, "focal": look.view.focal.x, "usedLidar": look.usedLidar, "hand": look.hand?.world.list,
             "px": look.hand?.pixel.list, "joints": joints, "place": "\(stage.place)",
         ])
         if let event = detector.update(ratio: look.ratio, time: look.time) {
@@ -206,9 +206,11 @@ final class Session: NSObject {
             placed = true
             if photo == nil { stage = Stage(floatingAt: inFront()) }
         }
-        act(stage.step(now: now, dt: min(dt, 0.05)))
-        let camera = view?.session.currentFrame?.camera
-        log.add("draw", now, ["dt": dt, "place": "\(stage.place)", "at": stage.position.list,
+        let frame = view?.session.currentFrame
+        let camera = frame?.camera
+        // The picture on screen is already about 50 ms old. Match the picture, not the clock.
+        act(stage.step(now: demo == nil ? frame?.timestamp ?? now : now, dt: min(dt, 0.05)))
+        log.add("draw", now, ["dt": dt, "shown": frame?.timestamp, "place": "\(stage.place)", "at": stage.position.list,
                               "eye": camera.map { SIMD3($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z).list },
                               "tracking": camera.map { "\($0.trackingState)" }, "heat": ProcessInfo.processInfo.thermalState.rawValue])
         if let camera = view?.cameraTransform.matrix {
@@ -220,7 +222,7 @@ final class Session: NSObject {
         if showStats, let first = readTimes.first, readTimes.count > 1 {
             let hz = Double(readTimes.count - 1) / max(readTimes.last! - first, 0.001)
             stats = String(format: "hand %.0f/s  delay %.0f ms  draw %.0f fps  %@  %@", hz, lag * 1000,
-                           1 / max(dt, 0.001), lidarUsed ? "lidar" : "palm size", "\(stage.place)")
+                           1 / max(dt, 0.001), lidarUsed ? "lidar" : "hand size", "\(stage.place)")
         }
     }
 }

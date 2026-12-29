@@ -13,6 +13,7 @@ public final class HandReader {
     private static let names: [Joint: VNHumanHandPoseObservation.JointName] = [
         .thumbTip: .thumbTip, .indexTip: .indexTip, .wrist: .wrist,
         .indexKnuckle: .indexMCP, .middleKnuckle: .middleMCP, .littleKnuckle: .littleMCP,
+        .thumbJoint: .thumbIP, .indexTopJoint: .indexDIP, .indexMiddleJoint: .indexPIP,
     ]
 
     public init() {}
@@ -31,7 +32,7 @@ public final class HandReader {
                 Self.pixel(SIMD2(Float(p.location.x), Float(p.location.y)), size: size, sideways: sideways),
                 confidence: p.confidence)
         }
-        return HandSample(time: time, joints: joints)
+        return HandSample(time: time, joints: joints, imageSize: size)
     }
 
     /// Vision answers in the upright picture, 0 to 1 from the bottom left. We need camera pixels.

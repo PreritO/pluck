@@ -41,6 +41,38 @@ func run(_ json: URL) async throws -> Result {
                   readMs: spent / Double(readings.count) * 1000)
 }
 
+/// `replay --log <session.jsonl>`: runs a real session's fingertips through the pinch rules twice, with
+/// the palm required (as first shipped) and without, using that session's LiDAR distance.
+func compare(log: URL) throws {
+    var last: Float = 0.35
+    var detectors = [PinchDetector(), PinchDetector()]
+    var counts = [[String: Int]](repeating: [:], count: 2), held = [0.0, 0.0], before: Double?
+    let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+    for line in lines {
+        guard let r = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], r["k"] as? String == "look",
+              let t = r["t"] as? Double, let raw = r["joints"] as? [String: [Double]] else { continue }
+        var joints: [Joint: JointPoint] = [:]
+        for (name, v) in raw { if let j = Joint(rawValue: name) { joints[j] = JointPoint(SIMD2(Float(v[0]), Float(v[1])), confidence: Float(v[2])) } }
+        let sample = HandSample(time: t, joints: joints, imageSize: SIMD2(1920, 1440))
+        if let d = (r["depth"] ?? r["lidar"]) as? Double, d < 0.6 { last = Float(d) }
+        let old = (r["ratio"] as? Double).map(Float.init)
+        for (i, ratio) in [old, sample.pinchRatio(pixelsPerMetre: 1450 / last)].enumerated() {
+            if let e = detectors[i].update(ratio: ratio, time: t) { counts[i]["\(e)", default: 0] += 1 }
+            if detectors[i].isPinching, let before { held[i] += t - before }
+        }
+        before = t
+    }
+    for (i, name) in ["as recorded", "palm not needed"].enumerated() {
+        print("\(name): \(counts[i]["began"] ?? 0) pinches, \(counts[i]["released"] ?? 0) let go, \(counts[i]["lost"] ?? 0) lost, "
+            + String(format: "%.1f s pinching", held[i]))
+    }
+}
+
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--log" {
+    try compare(log: URL(fileURLWithPath: CommandLine.arguments[2]))
+    exit(0)
+}
+
 let folder = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "clips")
 let scripts = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
     .filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }

@@ -37,14 +37,16 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
                 HStack {
-                    Button("Bring it back", systemImage: "arrow.counterclockwise") { model.bringBack() }
+                    Button { model.bringBack() } label: { RoundIcon(name: "arrow.counterclockwise") }
+                        .accessibilityLabel("Bring it back")
                     Spacer()
-                    Menu("Tools", systemImage: "ellipsis") {
+                    Menu {
                         Toggle("Show stats", isOn: $model.showStats)
                         Button("Record test clips", systemImage: "record.circle") { showClips = true }
-                    }
+                    } label: { RoundIcon(name: "ellipsis") }
+                        .accessibilityLabel("Tools")
                 }
-                .labelStyle(.iconOnly).font(.title2).tint(.white).padding(24)
+                .padding(20)
             }
             .animation(.easeInOut(duration: 0.25), value: model.hint)
         }
@@ -57,5 +59,14 @@ struct ContentView: View {
             Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             Button("Not now", role: .cancel) {}
         }
+    }
+}
+
+/// A button face big enough to hit with a thumb while your other hand is in the air.
+struct RoundIcon: View {
+    let name: String
+    var body: some View {
+        Image(systemName: name).font(.title2.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: 60, height: 60).background(.black.opacity(0.35), in: .circle).contentShape(.circle)
     }
 }

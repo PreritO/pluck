@@ -45,9 +45,29 @@ private func events(_ ratios: [Float?], fps: Double = 30) -> [PinchDetector.Even
         let behind = view.world(pixel: view.center, depth: -0.5)
         #expect(view.apparentGap(pixel: view.center, to: behind) == nil)
     }
-    @Test func lidarThatSeesTheWallIsIgnored() {
-        #expect(fuseDepth(lidar: 2.5, palm: 0.4) == 0.4)
-        #expect(fuseDepth(lidar: 0.45, palm: 0.4) == 0.45)
+    @Test func lidarThatSlipsPastAFingerIsIgnored() {
+        var d = HandDepth()
+        #expect(abs(d.update(lidar: [0.30, 0.31, 1.9], looks: 0.35, time: 0)! - 0.305) < 1e-4)
+        var wall = HandDepth()
+        #expect(wall.update(lidar: [1.9, 2.0], looks: 0.35, time: 0) == 0.35)
+    }
+    @Test func oneWildDistanceDoesNotMoveTheHandButARealMoveDoes() {
+        var d = HandDepth()
+        _ = d.update(lidar: [0.3], looks: nil, time: 0)
+        #expect(d.update(lidar: [0.47], looks: nil, time: 0.016) == 0.3)
+        var last: Float = 0
+        for i in 2..<30 { last = d.update(lidar: [0.47], looks: nil, time: Double(i) / 60)! }
+        #expect(abs(last - 0.47) < 0.005)
+    }
+    /// What broke the first session on a real phone: close up, the palm is outside the picture.
+    @Test func pinchIsReadWithoutThePalm() {
+        let edge = JointPoint(SIMD2(1000, 1415), confidence: 0.6)
+        let hand = HandSample(time: 0, joints: [
+            .thumbTip: .init(SIMD2(1200, 700), confidence: 0.9), .indexTip: .init(SIMD2(1130, 700), confidence: 0.9),
+            .wrist: edge, .indexKnuckle: edge, .middleKnuckle: edge, .littleKnuckle: edge,
+        ], imageSize: SIMD2(1920, 1440))
+        #expect(hand.palmPixels == nil)
+        #expect(hand.pinchRatio(pixelsPerMetre: 1450 / 0.3)! < PinchDetector.Config().beginRatio)
     }
     /// Upright picture corners must land on the right corners of the rotated camera image.
     @Test func visionPointsMapToSensorPixels() {
@@ -58,7 +78,7 @@ private func events(_ ratios: [Float?], fps: Double = 30) -> [PinchDetector.Even
 }
 
 @Suite struct OrbTests {
-    /// Hand readings at 30 Hz arriving 40 ms late, drawing at 60 fps.
+    /// Hand readings at 30 Hz arriving 40 ms after the picture they belong to, drawing at 60 fps.
     private func follow(_ path: (Double) -> SIMD3<Float>, seconds: Double) -> [Float] {
         var orb = Orb(position: path(0))
         orb.grab(at: path(0), time: 0)

@@ -12,8 +12,9 @@ final class Eyes: @unchecked Sendable {
         var usedLidar: Bool
         /// Raw readings, for the session log.
         var sample: HandSample?
-        var lidar: Float?
-        var palmDepth: Float?
+        var lidar: [Float] = []
+        var depth: Float?
+        var looksDepth: Float?
         var readMs = 0.0
     }
 
@@ -27,6 +28,7 @@ final class Eyes: @unchecked Sendable {
     private var busy = false
     private var pairing = true
     private let reader = HandReader()
+    private var distance = HandDepth()
     private var frames = 0
 
     var wantsPairing: Bool {
@@ -55,17 +57,20 @@ final class Eyes: @unchecked Sendable {
             }
             let started = CACurrentMediaTime()
             let sample = try? reader.read(image, time: time)
-            var look = Look(time: time, ratio: sample?.pinchRatio, hand: nil, view: view, usedLidar: false)
+            var look = Look(time: time, ratio: nil, hand: nil, view: view, usedLidar: false)
             look.sample = sample
             look.readMs = (CACurrentMediaTime() - started) * 1000
-            if let sample, let pixel = sample.pinchPixel, let palm = sample.palmPixels {
-                let guess = view.depth(palmPixels: palm)
-                let lidar = depth.flatMap { Self.nearest(in: $0, at: pixel, imageWidth: CVPixelBufferGetWidth(image)) }
-                let distance = fuseDepth(lidar: lidar, palm: guess)
+            if let sample, let pixel = sample.pinchPixel {
+                let width = CVPixelBufferGetWidth(image)
+                let lidar = depth.map { map in sample.fingerPixels.compactMap { Self.nearest(in: map, at: $0, imageWidth: width) } } ?? []
                 look.lidar = lidar
-                look.palmDepth = guess
-                look.usedLidar = lidar != nil && distance == lidar
-                look.hand = HandPoint(pixel: pixel, world: view.world(pixel: pixel, depth: distance))
+                look.looksDepth = sample.pixelsPerMetre.map(view.depth(pixelsPerMetre:))
+                if let distance = distance.update(lidar: lidar, looks: look.looksDepth, time: time) {
+                    look.usedLidar = self.distance.usedLidar
+                    look.depth = distance
+                    look.ratio = sample.pinchRatio(pixelsPerMetre: view.focal.x / distance)
+                    look.hand = HandPoint(pixel: pixel, world: view.world(pixel: pixel, depth: distance))
+                }
             }
             DispatchQueue.main.async { [look] in self.onLook?(look) }
         }
@@ -88,13 +93,13 @@ final class Eyes: @unchecked Sendable {
         let scale = Float(w) / Float(imageWidth)
         let cx = Int(pixel.x * scale), cy = Int(pixel.y * scale)
         var found: [Float] = []
-        for y in (cy - 3)...(cy + 3) where y >= 0 && y < h {
-            for x in (cx - 3)...(cx + 3) where x >= 0 && x < w {
+        for y in (cy - 2)...(cy + 2) where y >= 0 && y < h {
+            for x in (cx - 2)...(cx + 2) where x >= 0 && x < w {
                 let d = base.load(fromByteOffset: y * row + x * 4, as: Float.self)
                 if d > 0.05, d.isFinite { found.append(d) }
             }
         }
-        guard found.count > 8 else { return nil }
+        guard found.count > 5 else { return nil }
         found.sort()
         return found[found.count / 4]
     }

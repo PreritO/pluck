@@ -81,12 +81,15 @@ public struct Orb: Sendable {
         target = nil
     }
 
-    /// Call once per drawn frame. Hand readings arrive slower and late, so aim where the hand is now.
+    static let followTime: Float = 0.028
+
+    /// Call once per drawn frame. `now` is when the camera took the picture being shown, so the orb
+    /// matches the hand you see rather than where the real one has got to since.
     public mutating func step(now: Double, dt: Float) {
         if isHeld, let target {
             let ahead = Float(min(max(now - target.time, 0), Self.maxLookAhead))
             let aim = target.position + filter.velocity * ahead
-            position += (aim - position) * (1 - exp(-dt / 0.028))
+            position += (aim - position) * (1 - exp(-dt / Self.followTime))
         } else {
             position += velocity * dt
             velocity *= exp(-dt * 5)
