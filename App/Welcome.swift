@@ -21,9 +21,10 @@ struct Welcome: View {
                     VStack(alignment: .leading, spacing: -22) { Text("Pull"); Text("things"); Text("out.") }
                         .font(.system(size: 72, weight: .black)).kerning(-2)
                         .padding(.top, 190).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                    step("laptopcomputer", "Open Pluck on your Mac", "Point your phone at the code it shows.")
-                    step("hand.tap", "Hold your thumb on something", "Then pull your phone back, towards you.")
-                    step("sofa", "Let go over the floor", "It lands at its real size. Walk around it.")
+                    step("hand.tap", "Hold your thumb on something", "Point your phone at any screen: a shop, a photo, a video.")
+                    step("arrow.down.backward.and.arrow.up.forward", "Pull your phone back", "When it buzzes, pull towards you. It pops out.")
+                    step("sofa", "Let go over the floor or a table", "Walk around it. Pinch if the size looks off.")
+                    step("laptopcomputer", "Have a Mac?", "Point at the code in Pluck for Mac, and Claude rebuilds what you pull out in full 3D.")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 28).padding(.bottom, 24)
             }
@@ -49,34 +50,5 @@ struct Welcome: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// Four corners to line the Mac's code up in.
-struct CodeFrame: View {
-    var body: some View {
-        GeometryReader { g in
-            let s = min(g.size.width, g.size.height) * 0.62
-            Corners().stroke(.white, style: .init(lineWidth: 6, lineCap: .round))
-                .shadow(color: .black.opacity(0.35), radius: 8)
-                .frame(width: s, height: s)
-                .position(x: g.size.width / 2, y: g.size.height / 2)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private struct Corners: Shape {
-        func path(in r: CGRect) -> Path {
-            let round = r.width * 0.13, arm = r.width * 0.24
-            return Path { p in
-                for (x, y) in [(r.minX, r.minY), (r.maxX, r.minY), (r.maxX, r.maxY), (r.minX, r.maxY)] {
-                    let dx: CGFloat = x == r.minX ? 1 : -1, dy: CGFloat = y == r.minY ? 1 : -1
-                    p.move(to: CGPoint(x: x, y: y + dy * arm))
-                    p.addLine(to: CGPoint(x: x, y: y + dy * round))
-                    p.addQuadCurve(to: CGPoint(x: x + dx * round, y: y), control: CGPoint(x: x, y: y))
-                    p.addLine(to: CGPoint(x: x + dx * arm, y: y))
-                }
-            }
-        }
     }
 }

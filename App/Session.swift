@@ -8,7 +8,7 @@ import SwiftUI
 /// Ties together the camera, the thumb, the rules in `Stage`, and the Mac.
 @MainActor @Observable
 final class Session: NSObject {
-    var hint: String? = "Open Pluck on your Mac and point at its code"
+    var hint: String? = Session.anything
     /// Something is stopping the camera from working well. Shown instead of the hint.
     var trouble: String?
     var stats = ""
@@ -17,8 +17,7 @@ final class Session: NSObject {
     var filming = false
     var cameraDenied = false
     var anyOut = false
-    /// True until the phone has read a Mac's code.
-    var pairing = true
+    private static let anything = "Hold your thumb on anything you see on a screen"
     /// First launch shows how it works before asking for the camera.
     var welcoming = !UserDefaults.standard.bool(forKey: "welcomed") && !Session.isDemo || ProcessInfo.processInfo.arguments.contains("--welcome")
 
@@ -98,7 +97,6 @@ final class Session: NSObject {
         guard link == nil else { return }
         let link = PeerLink(code: code)
         self.link = link
-        pairing = false
         hint = "Connecting to your Mac"
         link.onConnected = { [weak self] on in
             guard let self else { return }
@@ -134,7 +132,6 @@ final class Session: NSObject {
         board = nil
         stage.screen = nil
         eyes.wantsPairing = true
-        pairing = true
         hint = why
     }
 
@@ -177,7 +174,8 @@ final class Session: NSObject {
                 guard let box = await solid.load(model) else { return }
                 let c = model.camera ?? .init(yaw: 0, pitch: 0)
                 stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
-                if flat.removeValue(forKey: id) != nil, let t = stage.things[id], t.isOut {
+                let first = flat.removeValue(forKey: id) != nil
+                if first, let t = stage.things[id], t.isOut {
                     stage.rebuild(id)
                     snaps = 0
                     thump.impactOccurred(intensity: 0.8)
@@ -194,21 +192,114 @@ final class Session: NSObject {
             }
             let feet = item.feet.map { min(max($0, 0), 0.45) } ?? 0
             stage.add(id, rect: SIMD4(item.rect[0], item.rect[1], item.rect[2], item.rect[3]))
-            stage.setPicture(id, side: 0.6, feet: feet)
-            flat[id] = feet
             visuals.add(item, on: size(of: board))
+            if let picture = item.cutout.flatMap({ UIImage(data: $0)?.cgImage }) { puff(id, picture, feet: feet) }
             // Still holding on? Then it's in your hand already.
             if thumb != nil, let ray { act(stage.grip(id, ray)) } else { hint = start }
         case .sized(let id, let side):
-            guard let feet = flat[id], (0.02...8).contains(side) else { return }
-            stage.setPicture(id, side: side, feet: feet)
+            setSide(id, side)
         case .replaced: forget("Another phone took over. Point at the code to take it back")
         case .grip, .plucked, .incoming, .flip, .reach: break
         }
     }
 
-    /// Things that are still only a picture, and how far up it their feet are.
-    @ObservationIgnored private var flat: [UUID: Float] = [:]
+    /// Things made from their picture alone: how far up it their feet are, its real size, whether the page
+    /// gave that or its looks suggested it, and how much floor it covers for its size once it has a body.
+    private struct Flat { var feet: Float, side: Float = 0.6, measured = false, guessed = false, foot: Float? = nil }
+    @ObservationIgnored private var flat: [UUID: Flat] = [:]
+
+    /// Starts something off as its picture, then gives it a body and a likely size a moment later.
+    private func puff(_ id: UUID, _ picture: CGImage, feet: Float) {
+        flat[id] = Flat(feet: feet)
+        setSide(id, 0.6, measured: false)
+        Task {
+            guard let foot = await visuals.solids[id]?.inflate(picture, feet: feet, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
+            flat[id]!.foot = foot
+            setSide(id, flat[id]!.side, measured: flat[id]!.measured)
+        }
+        Task {
+            guard let usual = await Task.detached(operation: { Finder.usualSize(of: picture) }).value else { return }
+            log.add("event", CACurrentMediaTime(), ["usualSize": usual])
+            // What the page says beats a guess, whichever comes first.
+            flat[id]?.guessed = true
+            if flat[id]?.measured == false { setSide(id, usual / 0.76, measured: false) }
+        }
+    }
+
+    private func setSide(_ id: UUID, _ side: Float, measured: Bool = true) {
+        guard var f = flat[id], (0.02...8).contains(side) else { return }
+        f.side = side
+        f.measured = measured
+        flat[id] = f
+        stage.setPicture(id, side: side, feet: f.feet, foot: f.foot.map { $0 * side })
+        visuals.solids[id]?.resize(side)
+    }
+
+    // MARK: No Mac
+
+    /// Cuts out whatever the camera sees under the thumb. All of it happens on the phone.
+    private func look(along ray: Ray) {
+        guard let view else { return }
+        let shot: Shot, point: SIMD3<Float>, read: @Sendable () -> CGImage?
+        if let demo {
+            guard let seen = demo.shot() else { return }
+            (shot, point) = (seen.shot, seen.point)
+            let picture = seen.picture
+            read = { picture }
+        } else {
+            guard let frame = view.session.currentFrame, case .normal = frame.camera.trackingState else { return hint = "One moment, still finding my feet" }
+            // Keep the picture, not the frame: ARKit stalls if its frames are held on to.
+            let k = frame.camera.intrinsics, size = frame.camera.imageResolution
+            nonisolated(unsafe) let buffer = frame.capturedImage
+            shot = Shot(camera: frame.camera.transform, focal: SIMD2(k[0][0], k[1][1]), middle: SIMD2(k[2][0], k[2][1]), size: SIMD2(Float(size.height), Float(size.width)))
+            let far = view.session.raycast(ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: .estimatedPlane, alignment: .any)).first
+                .map { simd_distance(SIMD3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z), ray.origin) }
+            point = ray.at(min(max(far ?? 0.45, 0.15), 4))
+            read = {
+                let upright = CIImage(cvPixelBuffer: buffer).oriented(.right)
+                return CIContext().createCGImage(upright, from: upright.extent)
+            }
+        }
+        guard let p = shot.pixel(ray.direction) else { return }
+        let spot = p / shot.size
+        guard spot.min() > 0, spot.max() < 1 else { return }
+        let id = UUID(), began = CACurrentMediaTime(), cut = demo?.cut
+        reaching = id
+        hint = "Looking at that"
+        tap.impactOccurred(intensity: 0.4)
+        Task {
+            typealias Seen = (picture: CGImage, found: Finder.Found, lifted: Finder.Lifted, gap: CGImage?)
+            let seen: Seen? = await Task.detached(priority: .userInitiated) {
+                guard let picture = read() else { return nil }
+                let found = if let cut { cut } else { await Finder.find(at: SIMD2(Double(spot.x), Double(spot.y)), in: picture) }
+                guard let f = found, let l = Finder.lift(f, side: 640) else { return nil }
+                return (picture, f, l, Finder.gap(f, l.region, in: picture))
+            }.value
+            log.add("event", CACurrentMediaTime(), ["looked": CACurrentMediaTime() - began, "found": seen != nil, "distance": simd_distance(point, ray.origin), "spot": [spot.x, spot.y]])
+            guard reaching == id else { return }
+            reaching = nil
+            guard let seen else { return hint = "Nothing stands out there. Try the middle of a picture" }
+            guard thumb != nil, link == nil, let now = self.ray else { return hint = "Keep your thumb there until it buzzes, then pull back" }
+            let pose = shot.pose(of: seen.lifted.region, through: point)
+            stage.add(id, rect: SIMD4(0, 0, 1, 1), kept: false)
+            stage.screen = pose
+            visuals.add(id, seen.lifted.picture, gap: seen.gap, size: pose.size)
+            puff(id, seen.lifted.picture, feet: seen.lifted.feet)
+            act(stage.grip(id, now))
+            let words = await Task.detached(priority: .userInitiated) { Finder.read(seen.picture) }.value, size = Sizes(words.joined(separator: "\n"))
+            log.add("event", CACurrentMediaTime(), ["pageSize": size?.longest as Any?])
+            if let size { setSide(id, seen.lifted.side(size)) } else if flat[id]?.guessed == false, let usual = Finder.usualSize(saying: words) { setSide(id, usual / 0.76, measured: false) }
+        }
+    }
+
+    /// Two fingers apart or together. Without Claude, nobody else can put a wrong size right.
+    func pinch(_ k: Float) {
+        guard link == nil, let id = stage.recent, let f = flat[id] else { return }
+        setSide(id, min(max(f.side * k, 0.03), 8))
+    }
+
+    /// A second finger means turning or resizing, not looking for something.
+    func stopLooking() { reaching = nil }
     private var start: String { board?.live == true ? "Hold your thumb on anything on the screen" : "Hold your thumb on something, or swipe for more" }
     private func size(of b: (id: UUID, size: SIMD2<Float>, place: [Float], live: Bool)?) -> SIMD2<Float> { b?.size ?? SIMD2(0.3, 0.2) }
 
@@ -260,6 +351,8 @@ final class Session: NSObject {
             hint = "Looking at that"
             tap.impactOccurred(intensity: 0.4)
             link?.send(.reach(item: id, at: [uv.x, uv.y]))
+        } else if effect == nil, link == nil {
+            look(along: ray)
         } else if effect == nil {
             log.add("event", CACurrentMediaTime(), ["missed": stage.screen?.hit(ray).map(\.list) as Any?, "hasScreen": stage.screen != nil])
         }
@@ -319,8 +412,8 @@ final class Session: NSObject {
         case .built(let id):
             thump.impactOccurred(intensity: 1)
             sounds.play(.land)
-            let waiting = flat[id] != nil
-            hint = waiting ? "Claude is building it in 3D. It'll fill out right there" : "Drag it to move, or drag its ring to turn it"
+            let waiting = flat[id] != nil && link != nil, alone = link == nil
+            hint = waiting ? "Claude is building the real thing. It'll change right there" : alone ? "Drag to move, drag the ring to turn, pinch to resize" : "Drag it to move, or drag its ring to turn it"
             DispatchQueue.main.asyncAfter(deadline: .now() + (waiting ? 12 : 6)) { [weak self] in
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
                 hint = nil
@@ -461,6 +554,7 @@ final class TouchView: ARView {
     private var main: UITouch?
     private var other: UITouch?
     private var angle: CGFloat?
+    private var spread: CGFloat?
     private var trail: [(t: Double, p: CGPoint)] = []
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -469,7 +563,7 @@ final class TouchView: ARView {
                 main = t
                 trail = [(t.timestamp, t.location(in: self))]
                 model?.press(t.location(in: self))
-            } else if other == nil { other = t; angle = nil }
+            } else if other == nil { other = t; angle = nil; spread = nil; model?.stopLooking() }
         }
     }
 
@@ -483,6 +577,9 @@ final class TouchView: ARView {
         let a = main.location(in: self), b = other.location(in: self), now = atan2(b.y - a.y, b.x - a.x)
         if let angle { model?.twist(Float(atan2(sin(now - angle), cos(now - angle)))) }
         angle = now
+        let apart = max(hypot(b.x - a.x, b.y - a.y), 20)
+        if let spread { model?.pinch(Float(apart / spread)) }
+        spread = apart
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {

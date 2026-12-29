@@ -29,6 +29,40 @@ final class Solid {
         root.isEnabled = false
     }
 
+    /// Gives the picture a body of its own at once, until something better arrives. `side` is the picture's real size in metres.
+    /// Returns how much room it takes up.
+    func inflate(_ picture: CGImage, feet: Float, side: Float) async -> Float? {
+        guard let puff = await Task.detached(priority: .userInitiated, operation: { Puff(picture, feet: feet) }).value else { return nil }
+        var d = MeshDescriptor(name: "puff")
+        d.positions = .init(puff.mesh.positions)
+        d.normals = .init(puff.mesh.normals)
+        d.textureCoordinates = .init(puff.mesh.uvs)
+        d.primitives = .triangles(puff.mesh.indices)
+        guard let mesh = try? await MeshResource(from: [d]), let skin = Canvas.filled(picture), let t = try? await TextureResource(image: skin, options: .init(semantic: .color)), !hasModel else { return nil }
+        var m = PhysicallyBasedMaterial()
+        m.baseColor = .init(tint: UIColor(white: 0.7, alpha: 1), texture: .init(t))
+        // The picture already has light and shade in it, so only some of the room's is added.
+        m.emissiveColor = .init(texture: .init(t))
+        m.emissiveIntensity = 0.35
+        m.roughness = 0.75
+        m.metallic = 0.0
+        let e = ModelEntity(mesh: mesh, materials: [m])
+        puffed = max(simd_length(SIMD2(puff.high.x - puff.low.x, puff.high.z - puff.low.z)) / 2, 0.02)
+        parts = [(entity: e, away: .zero)]
+        body.addChild(e)
+        hasModel = true
+        shaded = false
+        resize(side)
+        return puffed
+    }
+    /// Room a puffed up picture takes on the floor when it's a metre across.
+    private var puffed: Float?
+    func resize(_ side: Float) {
+        guard let puffed else { return }
+        for p in parts { p.entity.scale = SIMD3(repeating: side) }
+        footprint = max(puffed * side, 0.05)
+    }
+
     /// Builds the 3D version. Slow work happens off the main thread. Returns its real bounds.
     func load(_ model: Model) async -> (low: SIMD3<Float>, high: SIMD3<Float>)? {
         let pieces = await Task.detached(priority: .userInitiated) { Mesher.build(model) }.value
@@ -64,6 +98,7 @@ final class Solid {
         for p in parts { p.entity.removeFromParent() }
         parts = made.map { (entity: $0.0, away: $0.1) }
         for p in parts { body.addChild(p.entity) }
+        puffed = nil
         hasModel = true
         shaded = false
         footprint = max(simd_length(SIMD2(box.high.x - box.low.x, box.high.z - box.low.z)) / 2, 0.05)

@@ -23,6 +23,15 @@ final class Demo {
         return p.count == 2 ? SIMD2(p[0], p[1]) : nil
     }()
     private var pressed = false
+    /// Plays without a Mac: `--look <picture>` puts a photo of a screen in front of the camera.
+    private var alone: CGImage?
+    /// The simulator can't cut things out, so `--cut <picture> <x,y,width,height>` brings what the Mac's finder cut out of it.
+    let cut: Finder.Found? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--cut"), args.count > i + 2, let object = UIImage(contentsOfFile: args[i + 1])?.cgImage else { return nil }
+        let r = args[i + 2].split(separator: ",").compactMap { Double($0) }
+        return r.count == 4 ? Finder.Found(object: object, rect: CGRect(x: r[0], y: r[1], width: r[2], height: r[3])) : nil
+    }()
     private var item: UUID?
     private let screenAt = SIMD3<Float>(0, 0, -0.5)
     private let floorY: Float = -0.75
@@ -47,6 +56,10 @@ final class Demo {
         view.scene.addAnchor(world)
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--pair"), args.count > i + 1, let code = PairingCode(text: args[i + 1]) { session.pair(with: code) }
+        if let i = args.firstIndex(of: "--look"), args.count > i + 1, let picture = UIImage(contentsOfFile: args[i + 1])?.cgImage {
+            alone = picture
+            show(board: picture, size: SIMD2(0.3 * Float(picture.width) / Float(picture.height), 0.3))
+        }
     }
 
     func show(board: CGImage, size: SIMD2<Float>) {
@@ -57,18 +70,28 @@ final class Demo {
         start = nil
     }
 
+    /// The stand-in screen as the camera sees it.
+    func shot() -> (shot: Shot, point: SIMD3<Float>, picture: CGImage)? {
+        guard let alone else { return nil }
+        // A camera square on to the middle of the screen, on its side like the real one.
+        let w = Float(alone.width), h = Float(alone.height), away = simd_distance(camera.position, screenAt), f = h * away / 0.3
+        var t = simd_float4x4(SIMD4(0, -1, 0, 0), SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, 0, 0, 1))
+        t.columns.3 = SIMD4(screenAt + SIMD3(0, 0, away), 1)
+        return (Shot(camera: t, focal: SIMD2(f, f), middle: SIMD2(h / 2, w / 2), size: SIMD2(w, h)), screenAt, alone)
+    }
+
     func floor(under ray: Ray) -> SIMD3<Float>? {
         guard ray.direction.y < -0.05 else { return nil }
         let p = ray.at((floorY - ray.origin.y) / ray.direction.y)
         return simd_length(p) < 6 ? p : nil
     }
 
+    private var glass: simd_float4x4 { simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, -1, 0, 0), SIMD4(screenAt, 1)) }
+
     func tick(now: Double) {
         guard laptop.model != nil else { return }
-        if session.stage.screen == nil {
-            var t = simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, -1, 0, 0), SIMD4(0, 0, 0, 1))
-            t.columns.3 = SIMD4(screenAt, 1)
-            session.foundScreen(t)
+        if alone == nil, session.stage.screen == nil {
+            session.foundScreen(glass)
             start = nil
         }
         // Give the 3D versions a moment to arrive.
@@ -88,9 +111,9 @@ final class Demo {
             if item == nil || !order.contains(item!) { item = order[round % order.count] }
         }
         // On a live screen there's nothing to hold until the thumb asks for it.
-        guard let screen = session.stage.screen, let thing = item.flatMap({ session.stage.things[$0] }) ?? reach.map({ Thing(id: UUID(), rect: SIMD4($0.x, $0.y, 0, 0)) }) else { return }
+        guard let screen = alone == nil ? session.stage.screen : ScreenPose(transform: glass, size: SIMD2(laptop.model!.mesh.bounds.extents.x, 0.3)), let thing = item.flatMap({ session.stage.things[$0] }) ?? reach.map({ Thing(id: UUID(), rect: SIMD4($0.x, $0.y, 0, 0)) }) else { return }
 
-        let home = screen.world(thing.home)
+        let home = screen.world(alone == nil ? thing.home : reach ?? SIMD2(0.5, 0.5))
         let near = SIMD3<Float>(0, 0.02, -0.08), back = SIMD3<Float>(0.1, 0.1, 0.35), stand = SIMD3<Float>(0.5, 0.55, 1.2)
         func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ x: Double) -> SIMD3<Float> {
             let s = Float(min(max(x, 0), 1)); return simd_mix(a, b, SIMD3(repeating: s * s * (3 - 2 * s)))

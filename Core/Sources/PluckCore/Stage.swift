@@ -123,6 +123,8 @@ public struct Stage: Sendable {
     public var screen: ScreenPose?
     public private(set) var active: UUID?
     private var last: UUID?
+    /// What two fingers act on.
+    public var recent: UUID? { (active ?? last).flatMap { things[$0]?.isOut == true ? $0 : nil } }
     /// 0 to 1 while a gripped thing is being stretched.
     public private(set) var tension: Float = 0
     /// The furthest in the phone has pushed since the grip, 0 or below. The pull counts from there.
@@ -146,18 +148,21 @@ public struct Stage: Sendable {
     }
 
     /// Something new on the board, found under a thumb.
-    public mutating func add(_ id: UUID, rect: SIMD4<Float>) {
+    /// When it isn't `kept`, it's gone for good once it's back in the screen.
+    public mutating func add(_ id: UUID, rect: SIMD4<Float>, kept: Bool = true) {
         guard things[id] == nil else { return }
-        listed.insert(id)
+        if kept { listed.insert(id) }
         things[id] = Thing(id: id, rect: rect)
     }
 
     /// Until its solid version arrives, an item is a standing picture: `side` metres across, its feet this far up.
-    public mutating func setPicture(_ id: UUID, side: Float, feet: Float) {
+    /// With a `foot`, it has been puffed up and stands like a solid thing, taking up this much room.
+    public mutating func setPicture(_ id: UUID, side: Float, feet: Float, foot: Float? = nil) {
         // Our pictures are 2.1 times `reach` across.
         let half = side / 2.1 / Float(2).squareRoot(), middle = side * (0.5 - feet)
         setShape(id, low: SIMD3(-half, middle - half, 0), high: SIMD3(half, middle + half, 0), yaw: 0, pitch: 0)
-        things[id]?.flat = true
+        things[id]?.flat = foot == nil
+        if let foot { things[id]?.foot = max(foot, 0.05) }
     }
 
     /// Its solid version just arrived: comes together again where it stands.
@@ -299,7 +304,7 @@ public struct Stage: Sendable {
 
     /// Two fingers turning, in radians.
     public mutating func twist(_ angle: Float) {
-        guard let id = active ?? last, things[id]?.isOut == true else { return }
+        guard let id = recent else { return }
         things[id]!.turn -= angle
     }
 

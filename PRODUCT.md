@@ -4,6 +4,11 @@
 phone back. It comes out of the screen, solid, and lands in your room at its real size. Walk round it.
 Drag it back to the laptop and it's a picture again.
 
+**No Mac needed.** The phone alone can pull things out of any screen it can see. They come out as a puffed-up picture
+within a second. The Mac app is the upgrade: sharper, with Claude's true 3D.
+
+**Never leave anyone waiting.** Something solid is in your hand the moment you pull. Better versions replace it where it stands.
+
 **Your own photos too.** Drop or paste one on the Mac page. Claude looks at it, works out what the object
 is and roughly how big it is, and builds it from parts, comparing its work with the photo. Best with one
 clear, solid object. Its size is an estimate, so the page says "about".
@@ -27,8 +32,9 @@ user pulled, for their own use.
 1. Thumb and pull, with 3D objects. (built, needs tuning on a real phone)
 2. Any photo to 3D. (built)
 3. A furniture library, turning things, and pulling out of any app. (built, to be tried on a real phone)
-4. Film the demo. (rendered film built, `bin/film`; still to film on a real phone)
-5. Step into a photo (next): the whole scene, not just one object.
+4. Work without the Mac app, and turn 3D at once. (built, to be tried on a real phone)
+5. Film the demo. (rendered film built, `bin/film`; still to film on a real phone)
+6. Step into a photo (next): the whole scene, not just one object.
 
 **Not now:** accounts, a server, Android, pinching in the air (tried; one hand holds the phone, so the
 other is too close and half out of view. The code is at the `pinch-version` tag).

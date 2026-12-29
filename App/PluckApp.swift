@@ -19,7 +19,6 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             StageView(model: model).ignoresSafeArea()
-            if model.pairing, !model.welcoming { CodeFrame().allowsHitTesting(false) }
             if let p = model.pullCue, !model.filming {
                 PullCue().position(x: p.x, y: max(p.y - 150, 130)).ignoresSafeArea().allowsHitTesting(false)
             }
@@ -37,8 +36,8 @@ struct ContentView: View {
                 Spacer()
                 HStack {
                     if model.anyOut, !model.filming {
-                        Button { model.bringBack() } label: { RoundIcon(name: "laptopcomputer.and.arrow.down") }
-                            .accessibilityLabel("Send everything back to the Mac")
+                        Button { model.bringBack() } label: { RoundIcon(name: "arrow.uturn.backward") }
+                            .accessibilityLabel("Send everything back")
                     }
                     Spacer()
                     Menu {

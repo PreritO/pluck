@@ -19,7 +19,7 @@ if args[1] == "--find" {
     let spots = args[4...].compactMap(Double.init)
     for i in stride(from: 0, to: spots.count - 1, by: 2) {
         let start = Date(), found = await Finder.find(at: SIMD2(spots[i], spots[i + 1]), in: screen)
-        print(String(format: "%.2f %.2f in %.2f s:", spots[i], spots[i + 1], Date().timeIntervalSince(start)), found.map { "\($0.rect)" } ?? "nothing")
+        print(String(format: "%.2f %.2f in %.2f s:", spots[i], spots[i + 1], Date().timeIntervalSince(start)), found.map { "\(Int($0.rect.minX)),\(Int($0.rect.minY)),\(Int($0.rect.width)),\(Int($0.rect.height)), usually \(Finder.usualSize(of: $0.object).map { "\($0) m" } ?? "any size")" } ?? "nothing")
         if let found { try Studio.save(found.object, to: URL(fileURLWithPath: args[3]).appending(path: "found\(i / 2).png")) }
     }
     let words = Finder.read(screen).joined(separator: "\n")

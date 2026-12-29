@@ -73,10 +73,12 @@ extension Model {
         return m
     }
 
-    /// Made the size its page gives. When the two are far apart, the page was talking about something else.
-    public func fitted(to s: Sizes) -> Model {
-        guard let b = Mesher.bounds(Mesher.build(self)) else { return self }
+    /// Made the size its page gives. When the two are far apart, the page was talking about something else,
+    /// unless it's `sure`: an earlier version of the same thing already matched.
+    public func fitted(to s: Sizes, sure: Bool = false) -> Model? {
+        guard let b = Mesher.bounds(Mesher.build(self)) else { return nil }
         let size = b.high - b.low, k = s.height.map { $0 / size.y } ?? s.longest / size.max()
-        return (0.5...2).contains(k) && abs(k - 1) > 0.01 ? scaled(by: k) : self
+        guard sure || (0.5...2).contains(k) else { return nil }
+        return abs(k - 1) > 0.01 ? scaled(by: k) : self
     }
 }

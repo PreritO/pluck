@@ -239,19 +239,19 @@ final class Board {
     private func find(_ id: UUID, at p: SIMD2<Double>) {
         guard live, let picture = screen.picture, (0...1).contains(p.x), (0...1).contains(p.y), let display = NSScreen.screens.first else { return link.send(.found(item: id, nil)) }
         Task {
-            typealias Seen = (found: Finder.Found, cutout: Cutout, region: CGRect, feet: Float, png: Data?, photo: CGImage?, area: CGRect, patch: (empty: CGImage, object: CGImage)?)
+            typealias Seen = (found: Finder.Found, cutout: Cutout, lifted: Finder.Lifted, png: Data?, photo: CGImage?, area: CGRect, patch: (empty: CGImage, object: CGImage)?)
             let seen: Seen? = await Task.detached {
-                guard let f = await Finder.find(at: p, in: picture), let (cutout, region, feet) = Cutout.from(f) else { return nil }
+                guard let f = await Finder.find(at: p, in: picture), let (cutout, lifted) = Cutout.from(f) else { return nil }
                 let bounds = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
                 // Claude gets the object with a little of what's around it, not the screen.
                 let near = f.rect.insetBy(dx: -f.rect.width * 0.12 - 8, dy: -f.rect.height * 0.12 - 8).integral.intersection(bounds)
                 let area = f.rect.insetBy(dx: -f.rect.width * 0.25, dy: -f.rect.height * 0.25).integral.intersection(bounds)
-                return (f, cutout, region, feet, cutout.png, picture.cropping(to: near), area, Cutout.patch(picture, f, area: area))
+                return (f, cutout, lifted, cutout.png, picture.cropping(to: near), area, Cutout.patch(picture, f, area: area))
             }.value
             guard live, let seen else { return link.send(.found(item: id, nil)) }
             let w = CGFloat(picture.width), h = CGFloat(picture.height), c = Card(id: id, name: "From your screen", cutout: seen.cutout)
             c.photo = seen.photo
-            c.feet = seen.feet
+            c.feet = seen.lifted.feet
             loose = [c]
             if let p = seen.patch {
                 let a = seen.area, o = seen.found.rect, k = display.frame.width / w
@@ -259,8 +259,8 @@ final class Board {
                 patch.cover(c, Page(empty: p.empty, objects: p.object, rects: [id: inner]),
                             at: CGRect(x: display.frame.minX + a.minX * k, y: display.frame.maxY - a.maxY * k, width: a.width * k, height: a.height * k))
             }
-            let r = [seen.region.minX / w, seen.region.minY / h, seen.region.width / w, seen.region.height / h].map(Float.init)
-            link.send(.found(item: id, .init(id: id, name: c.name, rect: r, cutout: seen.png, feet: seen.feet)))
+            let square = seen.lifted.region, r = [square.minX / w, square.minY / h, square.width / w, square.height / h].map(Float.init)
+            link.send(.found(item: id, .init(id: id, name: c.name, rect: r, cutout: seen.png, feet: seen.lifted.feet)))
             // Reading the page takes a moment longer than finding the thing, so its real size follows.
             let window = Self.window(at: CGPoint(x: seen.found.rect.midX / w * display.frame.width, y: seen.found.rect.midY / h * display.frame.height))
             c.reading = Task {
@@ -273,8 +273,7 @@ final class Board {
                 // Only the lines about size are passed on, never the rest of the page.
                 c.printed = size
                 c.hint = words.filter { Sizes($0) != nil }.prefix(4).joined(separator: ". ")
-                let o = seen.found.rect, tall = size.height ?? size.longest * Float(o.height / max(o.width, o.height))
-                link.send(.sized(item: id, side: tall / Float(o.height / seen.region.height)))
+                link.send(.sized(item: id, side: seen.lifted.side(size)))
             }
         }
     }
@@ -503,9 +502,9 @@ final class Board {
         c.work = Task { [weak self] in
             do {
                 await c.reading?.value
-                let printed = c.printed
+                let printed = c.printed, page = PageMatch()
                 _ = try await Maker().make(photo: photo, hint: c.hint) { m, _ in
-                    let m = printed.map { m.fitted(to: $0) } ?? m
+                    let m = printed.flatMap { page.fit(m, to: $0) } ?? m
                     Task { let size = await Card.measure(m); await self?.arrived(m, size: size, for: c) }
                 }
             } catch { if !Task.isCancelled, c.model == nil { c.failure = error.localizedDescription } }
@@ -578,4 +577,17 @@ final class Board {
 
 extension NSScreen {
     var id: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
+}
+
+/// Remembers that one version of a thing matched its page's size, so the others are made to as well.
+private final class PageMatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sure = false
+    func fit(_ m: Model, to s: Sizes) -> Model? {
+        lock.withLock {
+            guard let fitted = m.fitted(to: s, sure: sure) else { return nil }
+            sure = true
+            return fitted
+        }
+    }
 }

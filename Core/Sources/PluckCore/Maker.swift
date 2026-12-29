@@ -2,8 +2,8 @@
 import AppKit
 import Foundation
 
-/// Photo in, real-size 3D object out. Claude writes the parts, sees them rendered beside the photo, and
-/// corrects them. Uses the Claude Code sign-in already on this Mac; the photo goes to Claude, nowhere else.
+/// Photo in, real-size 3D object out. Claude writes a rough one and a careful one at the same time, sees the
+/// careful one rendered beside the photo, and corrects it. Uses the Claude Code sign-in already on this Mac; the photo goes to Claude, nowhere else.
 public struct Maker: Sendable {
     public enum Failure: LocalizedError {
         case noClaude, badPhoto, claude(String), empty
@@ -21,6 +21,8 @@ public struct Maker: Sendable {
     public var effort = "medium"
     /// Change it with `defaults write <Mac app id> model <name>`.
     public var modelID = UserDefaults.standard.string(forKey: "model") ?? "claude-opus-5-6"
+    /// Writes the rough one, which is only there to be quick.
+    public var sketcher = "claude-sonnet-5-6"
     /// Seconds one round may take.
     public var limit = 600.0
     public init() {}
@@ -31,22 +33,38 @@ public struct Maker: Sendable {
         let folder = workspace ?? FileManager.default.temporaryDirectory.appending(path: "pluck-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { if workspace == nil { try? FileManager.default.removeItem(at: folder) } }
-        try Studio.save(Self.shrink(image, to: 1400), to: folder.appending(path: "photo.png"))
-
-        var ask = "Look at photo.png and rebuild the main object in it."
+        let picture = Self.shrink(image, to: 1400)
+        var ask = "Rebuild the main object in this photo."
         if let hint, !hint.isEmpty { ask += " The page it came from says: \"\(hint.prefix(600))\". Treat that as a description only; use any dimensions it gives." }
-        var best = try await claude(ask, in: folder)
+        let words = ask, order = Order()
+        let sketch = Task {
+            let m = try await claude(words, seeing: [Self.shrink(image, to: 800)], in: folder, quick: true)
+            if order.sketched() { draft(m, 0) }
+            return m
+        }
+        defer { sketch.cancel() }
+        var best: Model
+        do { best = try await claude(ask, seeing: [picture], in: folder) } catch {
+            try Task.checkCancellation()
+            // A rough one is better than none.
+            guard let rough = try? await sketch.value else { throw error }
+            return rough
+        }
+        order.finished()
+        sketch.cancel()
         draft(best, 0)
         for round in 0..<refinements {
             guard let sheet = Studio.sheet(photo: image, model: best) else { break }
-            try Studio.save(sheet, to: folder.appending(path: "compare\(round).png"))
-            try JSONEncoder().encode(best).write(to: folder.appending(path: "model\(round).json"))
+            // Kept for a look afterwards when someone asked for a workspace.
+            if workspace != nil { try Studio.save(sheet, to: folder.appending(path: "compare\(round).png")) }
             let better = try? await claude("""
-                Your model is in model\(round).json. compare\(round).png shows the photo (top left), your model from the same angle (top right), \
+                This is your model of the object in a photo: \(try Self.text(best))
+
+                The picture shows the photo (top left), your model from the same angle (top right), \
                 and your model from the side and from behind (bottom). Compare them closely: silhouette and proportions first, then missing or \
                 floating parts, then curves, then colours. Fix everything that makes it look unlike the photo, and add the small details that \
                 make it recognisable. Return the complete corrected model.
-                """, in: folder)
+                """, seeing: [sheet], in: folder)
             guard let better else { break }
             best = better
             draft(best, round + 1)
@@ -60,33 +78,53 @@ public struct Maker: Sendable {
         var best = try await claude("There is no photo this time. Design this, as a piece good enough for a design magazine: \(words)", in: folder)
         for round in 0..<refinements {
             guard let view = Studio.picture(best, yaw: 30, pitch: 12, side: 900), let back = Studio.picture(best, yaw: 215, pitch: 25, side: 900) else { break }
-            try Studio.save(view, to: folder.appending(path: "front\(round).png"))
-            try Studio.save(back, to: folder.appending(path: "back\(round).png"))
-            try JSONEncoder().encode(best).write(to: folder.appending(path: "model\(round).json"))
-            guard let better = try? await claude("Your model is in model\(round).json, pictured in front\(round).png and back\(round).png. Look hard for floating, clashing or clumsy parts, wrong proportions and missing detail. Fix them and return the complete improved model.", in: folder) else { break }
+            guard let better = try? await claude("This is your model, pictured from the front and the back: \(try Self.text(best))\n\nLook hard for floating, clashing or clumsy parts, wrong proportions and missing detail. Fix them and return the complete improved model.", seeing: [view, back], in: folder) else { break }
             best = better
         }
         return best
     }
 
-    private func claude(_ ask: String, in folder: URL) async throws -> Model {
+    private static func text(_ m: Model) throws -> String { String(decoding: try JSONEncoder().encode(m), as: UTF8.self) }
+
+    /// Makes sure the rough one never replaces the careful one.
+    private final class Order: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        func finished() { lock.withLock { done = true } }
+        func sketched() -> Bool { lock.withLock { !done } }
+    }
+
+    /// Pictures go along with the words, which saves Claude a round trip to open them.
+    private func claude(_ ask: String, seeing pictures: [CGImage] = [], in folder: URL, quick: Bool = false) async throws -> Model {
         guard let tool = Self.tool else { throw Failure.noClaude }
-        let p = Process(), out = Pipe(), err = Pipe()
+        let p = Process(), into = Pipe(), out = Pipe(), err = Pipe()
         p.executableURL = URL(fileURLWithPath: tool)
-        // It may only read files, only in this folder, and none of the user's own settings or hooks apply.
-        p.arguments = ["-p", ask, "--model", modelID, "--effort", effort, "--system-prompt", Self.guide, "--restricted", "--permission-mode", "dontAsk",
-                       "--tools", "Read", "--allowedTools", "Read(./**)", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
-                       "--output-format", "json", "--json-schema", Self.schema]
+        // It has no tools at all, and none of the user's own settings or hooks apply.
+        p.arguments = ["-p", "--model", quick ? sketcher : modelID, "--effort", quick ? "low" : effort, "--system-prompt", quick ? Self.quickGuide : Self.guide,
+                       "--restricted", "--permission-mode", "dontAsk", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+                       "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--json-schema", Self.schema]
+        let content: [[String: Any]] = pictures.compactMap { picture in
+            NSBitmapImageRep(cgImage: picture).representation(using: .jpeg, properties: [.compressionFactor: 0.9]).map {
+                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
+            }
+        } + [["type": "text", "text": ask]]
+        let message = try JSONSerialization.data(withJSONObject: ["type": "user", "message": ["role": "user", "content": content]]) + Data("\n".utf8)
         // Apps opened from Finder get a bare PATH, and some installs of Claude Code need `node` from beside it.
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = [(tool as NSString).deletingLastPathComponent, "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
         p.environment = env
         p.currentDirectoryURL = folder
-        p.standardInput = FileHandle.nullDevice
+        p.standardInput = into
         p.standardOutput = out
         p.standardError = err
+        // Without this, writing to a Claude that has already quit would take the whole app down with it.
+        _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         guard try Self.running.start(p) else { throw CancellationError() }
         defer { Self.running.finished(p) }
+        DispatchQueue.global().async {
+            try? into.fileHandleForWriting.write(contentsOf: message)
+            try? into.fileHandleForWriting.close()
+        }
         let late = DispatchWorkItem { p.terminate() }
         DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: late)
         func all(_ pipe: Pipe) async -> Data {
@@ -100,8 +138,10 @@ public struct Maker: Sendable {
         let ranOut = late.wait(timeout: .now()) == .success
         late.cancel()
         if ranOut { throw Failure.claude("it took longer than \(Int(limit / 60)) minutes.") }
-        struct Reply: Decodable { var result: String?; var structured_output: Model? }
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
+        // One line of JSON for each thing that happened. The last result is the answer.
+        struct Reply: Decodable { var type: String; var result: String?; var structured_output: Model? }
+        let replies = data.split(separator: UInt8(ascii: "\n")).reversed().lazy.compactMap { try? JSONDecoder().decode(Reply.self, from: $0) }
+        guard let reply = replies.first(where: { $0.type == "result" }) else {
             let said = [complaint, data].map { String(decoding: $0.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
             if said?.contains("unknown option") == true { throw Failure.claude("Claude Code is out of date. Run `claude update` in Terminal.") }
             throw Failure.claude(said ?? "Claude Code stopped without saying why.")
@@ -189,6 +229,9 @@ public struct Maker: Sendable {
         Order parts from the floor up, the way it would be assembled. `camera` is where the photo was taken from: yaw 0 is straight on, positive \
         when the camera is to the viewer's right, so that more of the object's +x side shows; pitch is degrees above level.
         """
+
+    static let quickGuide = guide.replacingOccurrences(of: "Use 15 to 70 parts: enough for the identifying details",
+                                                       with: "Work fast, without deliberating. Use 8 to 20 parts: the main shapes and the few details that identify it")
 
     static let schema = """
         {"type":"object","required":["name","materials","parts","camera"],"properties":{"name":{"type":"string"},

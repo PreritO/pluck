@@ -29,7 +29,12 @@ func ignoresOtherNumbers(text: String) { #expect(Sizes(text) == nil) }
     ], camera: nil)
     func tall(_ m: Model) throws -> Float { let b = try #require(Mesher.bounds(Mesher.build(m))); return b.high.y - b.low.y }
     #expect(abs(try tall(lamp) - 0.3) < 1e-3)
-    #expect(abs(try tall(lamp.fitted(to: #require(Sizes("12\"D x 12\"W x 16.5\"H")))) - 0.4191) < 1e-3)
+    let near = try #require(Sizes("12\"D x 12\"W x 16.5\"H")), fits = try #require(lamp.fitted(to: near))
+    #expect(abs(try tall(fits) - 0.4191) < 1e-3)
     // A sofa's size on a lamp's page is somebody else's.
-    #expect(abs(try tall(lamp.fitted(to: #require(Sizes("Height: 2 m")))) - 0.3) < 1e-3)
+    let far = try #require(Sizes("Height: 2 m"))
+    #expect(lamp.fitted(to: far) == nil)
+    // Unless an earlier version of it already matched the page.
+    let forced = try #require(lamp.fitted(to: far, sure: true))
+    #expect(abs(try tall(forced) - 2) < 1e-3)
 }

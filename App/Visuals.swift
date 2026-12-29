@@ -8,6 +8,8 @@ final class Visuals {
     let root = AnchorEntity(world: matrix_identity_float4x4)
     private(set) var solids: [UUID: Solid] = [:]
     private var outlines: [UUID: ModelEntity] = [:]
+    /// What the screen looks like where something was lifted off it, when there's no Mac to clear the real one.
+    private var gap: (id: UUID, entity: ModelEntity)?
     private let ring = ModelEntity()
     private let sparks = Entity()
     private var ringShown: Float = 0
@@ -67,12 +69,35 @@ final class Visuals {
                 solids[item.id] = s
                 root.addChild(s.root)
             }
-            let inner = SIMD2(item.rect[2], item.rect[3]) * size, outer = inner * 1.3
-            let o = ModelEntity(mesh: .generatePlane(width: outer.x, height: outer.y), materials: [glowing(Self.outline(outer: outer, inner: inner))])
-            o.isEnabled = false
-            outlines[item.id] = o
-            root.addChild(o)
+            outline(item.id, SIMD2(item.rect[2], item.rect[3]) * size)
         }
+    }
+
+    /// Something found by the phone alone. `size` is how big it looks where it was found.
+    func add(_ id: UUID, _ picture: CGImage, gap image: CGImage?, size: SIMD2<Float>) {
+        for (old, o) in outlines where solids[old] == nil { o.removeFromParent(); outlines[old] = nil }
+        let s = Solid(picture: picture)
+        solids[id] = s
+        root.addChild(s.root)
+        outline(id, size)
+        gap?.entity.removeFromParent()
+        gap = nil
+        guard let image, let t = try? TextureResource(image: image, options: .init(semantic: .color)) else { return }
+        var m = UnlitMaterial(applyPostProcessToneMap: false)
+        m.color = .init(tint: .white, texture: .init(t))
+        m.blending = .transparent(opacity: 1.0)
+        let e = ModelEntity(mesh: .generatePlane(width: size.x, height: size.y), materials: [m])
+        e.isEnabled = false
+        root.addChild(e)
+        gap = (id, e)
+    }
+
+    private func outline(_ id: UUID, _ inner: SIMD2<Float>) {
+        let outer = inner * 1.3
+        let o = ModelEntity(mesh: .generatePlane(width: outer.x, height: outer.y), materials: [glowing(Self.outline(outer: outer, inner: inner))])
+        o.isEnabled = false
+        outlines[id] = o
+        root.addChild(o)
     }
 
     func update(_ stage: Stage, target: SIMD3<Float>?, now: Double, dt: Float) {
@@ -85,6 +110,15 @@ final class Visuals {
             o.position = s.world(t.home)
             o.orientation = s.orientation
             o.components.set(OpacityComponent(opacity: t.place == .gripped ? 1 : 0.18 + 0.27 * breathe))
+        }
+        if let gap {
+            let away = stage.things[gap.id].map { $0.isOut || $0.place == .gripped } ?? false
+            gap.entity.isEnabled = away && stage.screen != nil
+            if let s = stage.screen {
+                let out = SIMD3(s.transform.columns.1.x, s.transform.columns.1.y, s.transform.columns.1.z)
+                gap.entity.position = s.center - out * 0.002
+                gap.entity.orientation = s.orientation
+            }
         }
         let held = stage.active.flatMap { stage.things[$0] }.flatMap { $0.place == .held ? $0 : nil }
         // The same ring shows where a carried thing will land, and turns the one that's standing.
