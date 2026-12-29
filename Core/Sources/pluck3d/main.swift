@@ -36,6 +36,8 @@ do {
         let b = Mesher.bounds(Mesher.build(m))!, s = b.high - b.low
         print(String(format: "%@ version %d after %.0f s: %@, %d parts, %.2f x %.2f x %.2f m, lowest %.3f", photo.lastPathComponent, round,
                      Date().timeIntervalSince(start), m.name, m.parts.count, s.x, s.y, s.z, b.low.y))
+        // Every version is kept, named by when it came.
+        try? JSONEncoder().encode(m).write(to: folder.appending(path: String(format: "after%03.0f.json", Date().timeIntervalSince(start))))
     }
     try JSONEncoder().encode(model).write(to: folder.appending(path: "final.json"))
     if let image = NSImage(contentsOf: photo)?.cgImage(forProposedRect: nil, context: nil, hints: nil), let sheet = Studio.sheet(photo: image, model: model) {

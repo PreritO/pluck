@@ -13,7 +13,8 @@ it's a picture again.
 - **Just the phone.** Point it at any screen, on any computer: a shop, a photo, a video. The phone cuts out what's under
   your thumb, reads the size off the page if there is one, and puffs it up into 3D as you pull.
 - **With the Mac app, the real thing.** Claude rebuilds what you pulled out as a proper 3D object, all the way round. A
-  rough one takes its place after 10 to 15 seconds, and a detailed one about 20 seconds later.
+  rough one takes its place after about 12 seconds for a lamp and 30 for a scooter, a careful one after half a minute to
+  two minutes.
 - **The furniture page.** 36 pieces come built in, from sofas to a scooter. Swipe across the screen for more.
 - **Your photos.** Drop one on the page and Claude builds that too.
 
@@ -53,7 +54,7 @@ Needed for photos and for things from other apps, not for the furniture page. It
 - From another app, only the object you pulled out is sent, with a little of what's around it and any lines on the page
   that give a size. Not the rest of your screen.
 - A rough version comes first (Claude Sonnet, about 15 parts), then a careful one (Claude Opus), then one correction.
-  All done in a minute or two, one thing at a time.
+  Simple things are done in about a minute and a half, detailed ones in a few minutes, one thing at a time.
 - One clear, solid object works best: furniture, lamps, gadgets. Plants, people and fabric come out toy-like.
 - Sizes are Claude's estimate unless the page gives one, so the page says "about". Measure before you buy a sofa.
 
