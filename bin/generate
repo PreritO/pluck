@@ -5,6 +5,10 @@
 cd "${${(%):-%x}:A:h}/.."
 [[ -f .pluck ]] && source ./.pluck
 export PLUCK_ID=${PLUCK_ID:-com.$(id -un | tr -cd 'a-zA-Z0-9-').pluck}
+# macOS remembers screen recording permission by who signed the app. Without a certificate every build counts as a new app,
+# and it asks again. Set PLUCK_SIGN in .pluck to choose one yourself.
+export PLUCK_SIGN=${PLUCK_SIGN:-$(security find-identity -v -p codesigning 2> /dev/null | awk '/"Apple Development/ { print $2; exit }')}
+export PLUCK_SIGN=${PLUCK_SIGN:--}
 need() { for t in $@; do command -v $t > /dev/null || { echo "Pluck needs $t. Install it with: brew install ${${t/ffprobe/ffmpeg}/python3/python}"; exit 1; }; done }
 xcodebuild -version > /dev/null 2>&1 || { echo "Pluck needs Xcode, from the App Store. Open it once after installing."; exit 1; }
 need xcodegen python3
