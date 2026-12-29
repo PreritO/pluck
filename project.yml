@@ -1,0 +1,54 @@
+name: Pluck
+options:
+  bundleIdPrefix: com.preritoberai
+  createIntermediateGroups: true
+packages:
+  PluckCore: { path: Core }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Pluck:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [App]
+    dependencies: [{ package: PluckCore }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.preritoberai.pluck
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: build/Pluck-Info.plist
+      properties:
+        CFBundleDisplayName: Pluck
+        UILaunchScreen: { UIColorName: "" }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarHidden: true
+        NSCameraUsageDescription: Pluck uses the camera to see your hand and your laptop. Video stays on this phone unless you record a test clip.
+        NSLocalNetworkUsageDescription: Pluck talks to the Pluck app on your Mac to pull photos out of its screen.
+        NSBonjourServices: [_pluck._tcp]
+        UIFileSharingEnabled: true
+  PluckMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [Mac]
+    dependencies: [{ package: PluckCore }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.preritoberai.pluck.mac
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+    info:
+      path: build/PluckMac-Info.plist
+      properties:
+        CFBundleDisplayName: Pluck
+        NSLocalNetworkUsageDescription: Pluck talks to your iPhone so you can pull photos out of the screen.
+        NSBonjourServices: [_pluck._tcp]
+schemes:
+  Pluck: { build: { targets: { Pluck: all } } }
+  PluckMac: { build: { targets: { PluckMac: all } } }

@@ -1,0 +1,10 @@
+#!/bin/zsh
+# Builds and opens the Mac app.
+set -eu
+cd "${0:A:h}/.."
+xcodegen generate -q
+mkdir -p build
+xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 \
+  || { grep -E 'error:' build/mac.log | sort -u; exit 1; }
+pkill -x PluckMac || true
+open build/mac/Build/Products/Debug/PluckMac.app

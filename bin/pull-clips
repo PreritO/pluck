@@ -1,0 +1,7 @@
+#!/bin/zsh
+# Copies recorded test clips off the iPhone into clips/. They stay on this Mac.
+set -eu
+cd "${0:A:h}/.."
+xcrun devicectl device copy from --device "$(bin/device)" --domain-type appDataContainer \
+  --domain-identifier com.preritoberai.pluck --source Documents/clips --destination clips
+ls -lh clips

@@ -1,0 +1,19 @@
+#!/bin/zsh
+# Tests, clip replay, and both app builds. Run before calling anything done.
+set -u
+cd "${0:A:h}/.."
+xcodegen generate -q || exit 1
+mkdir -p build
+swift test --package-path Core > build/tests.log 2>&1; tests=$?
+grep -E 'error:|✘|recorded an issue|Test run with' build/tests.log
+swift run --package-path Core -c release replay "$PWD/clips" 2> build/replay.log; replay=$?
+xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 & m=$!
+xcodebuild -project Pluck.xcodeproj -scheme Pluck -destination 'generic/platform=iOS' \
+  -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build > build/ios.log 2>&1 & i=$!
+wait $m; mac=$?
+wait $i; ios=$?
+grep -hE 'error:' build/mac.log build/ios.log | sort -u
+for r in "tests:$tests" "clip replay:$replay" "Mac app:$mac" "iPhone app:$ios"; do
+  [[ ${r##*:} == 0 ]] && echo "ok    ${r%:*}" || echo "FAIL  ${r%:*}"
+done
+(( tests + replay + mac + ios == 0 ))

@@ -1,0 +1,25 @@
+#!/bin/zsh
+# Builds Pluck and installs it on the connected iPhone.
+set -eu
+cd "${0:A:h}/.."
+device=$(bin/device)
+team=${PLUCK_TEAM:-$(python3 - <<'P'
+import re, subprocess, datetime
+pem = subprocess.run(["security","find-certificate","-a","-c","Apple Development","-p"],capture_output=True,text=True).stdout
+best = None
+for c in re.findall(r"-----BEGIN.*?END CERTIFICATE-----", pem, re.S):
+    o = subprocess.run(["openssl","x509","-noout","-enddate","-subject"],input=c,capture_output=True,text=True).stdout
+    end = datetime.datetime.strptime(re.search(r"notAfter=(.*) GMT", o)[1], "%b %d %H:%M:%S %Y")
+    ou = re.search(r"OU ?= ?([A-Z0-9]{10})", o)
+    if ou and end > datetime.datetime.now() and (best is None or end > best[0]): best = (end, ou[1])
+print(best[1] if best else "")
+P
+)}
+[[ -n $team ]] || { echo "No valid signing certificate. Open Xcode > Settings > Accounts and sign in."; exit 1; }
+xcodegen generate -q
+mkdir -p build
+xcodebuild -project Pluck.xcodeproj -scheme Pluck -destination "id=$device" -derivedDataPath build/phone \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM=$team build > build/phone.log 2>&1 \
+  || { grep -E 'error:' build/phone.log | sort -u; exit 1; }
+xcrun devicectl device install app --device "$device" build/phone/Build/Products/Debug-iphoneos/Pluck.app
+xcrun devicectl device process launch --terminate-existing --device "$device" com.preritoberai.pluck

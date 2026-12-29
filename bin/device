@@ -1,0 +1,15 @@
+#!/bin/zsh
+# Prints the id of the connected iPhone.
+out=$(mktemp); trap 'rm -f $out' EXIT
+xcrun devicectl list devices --json-output "$out" >/dev/null 2>&1
+python3 - "$out" <<'P'
+import json, sys
+try: devices = json.load(open(sys.argv[1]))["result"]["devices"]
+except Exception: devices = []
+phones = [d for d in devices if d.get("hardwareProperties", {}).get("deviceType") == "iPhone"
+          and d.get("hardwareProperties", {}).get("reality") != "virtual"
+          and d.get("connectionProperties", {}).get("tunnelState") != "unavailable"]
+if not phones:
+    sys.exit("No iPhone found. Plug it in, unlock it, tap Trust, and turn on Settings > Privacy & Security > Developer Mode.")
+print(phones[0]["hardwareProperties"]["udid"])
+P

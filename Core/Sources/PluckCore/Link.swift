@@ -76,7 +76,7 @@ public final class PeerLink: @unchecked Sendable {
             l.stateUpdateHandler = { [weak self] state in
                 guard case .failed = state else { return }
                 l.cancel()
-                self?.queue.asyncAfter(deadline: .now() + 1) { self?.host() }
+                self?.queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.host() }
             }
             l.start(queue: queue)
             listener = l
@@ -147,7 +147,7 @@ public final class PeerLink: @unchecked Sendable {
             guard let head, head.count == 4 else { return c.cancel() }
             let length = head.reduce(0) { $0 << 8 | Int($1) }
             guard length > 0, length <= Self.maxMessage else { return c.cancel() }
-            c.receive(minimumIncompleteLength: length, maximumLength: length) { body, _, _, _ in
+            c.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] body, _, _, _ in
                 guard let self, let body, body.count == length,
                       let message = try? PropertyListDecoder().decode(LinkMessage.self, from: body) else { return c.cancel() }
                 DispatchQueue.main.async { self.onMessage?(message) }
