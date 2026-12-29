@@ -112,24 +112,30 @@ def score(folder):
             for i in range(n): tape.add(knock(rng.uniform(280, 620), 0.05, 3200, 0.45), t - 0.62 + 0.6 * i / n + rng.uniform(0, 0.02), 0.075, rng.uniform(-0.4, 0.4), 0.4)
             tape.add(knock(heavy, 0.3, 700, 0.8), t, 0.40, 0, 0.3)
     # The tune: it begins when the chair lands, and there's more of it each time something new does.
-    chords = [(50, 57, 62, 66, 69), (47, 54, 59, 62, 66), (43, 55, 59, 62, 67), (45, 57, 61, 64, 69), (47, 54, 59, 62, 66), (43, 55, 59, 62, 69), (45, 57, 61, 64, 69), (38, 50, 57, 62, 66)]
+    chords = [(50, 57, 62, 66, 69), (47, 54, 59, 62, 66), (43, 55, 59, 62, 67), (45, 57, 61, 64, 69), (47, 54, 59, 62, 66), (43, 55, 59, 62, 69), (40, 52, 59, 64, 67), (45, 57, 61, 64, 69),
+              (38, 50, 57, 62, 66)]
     steps = (1, 3, 2, 4, 1, 3, 2, 3)
     begin, close = 5 * BEAT, cuts["end"] + BEAT
     k, t = 0, begin
     while t < close - 0.05:
-        c = chords[min(int((t - begin) / (4 * BEAT) + 1e-6), 6)]
+        c = chords[min(int((t - begin) / (4 * BEAT) + 1e-6), 7)]
         grown = min(1.0, 0.55 + 0.45 * (t - begin) / (cuts["room"] - begin))
         if k % 8 == 0: tape.add(string(c[0], 3.2, 0.25, 0.002), t, 0.40 * grown, 0, 0.25)
         tape.add(string(c[steps[k % 8]], 1.8, 0.42, rings=0.3), t + rng.uniform(-0.004, 0.004), (0.17 if k % 2 else 0.22) * grown, -0.45 if k % 2 else 0.4, 0.4)
         if t > cuts["sideboard"] and k % 2 == 1: tape.add(string(c[4] + 12, 1.2, 0.3), t + BEAT / 4, 0.075, 0.6, 0.5)
         k += 1; t = begin + k * BEAT / 2
+    # The lamp floats apart: a breath, a run of high notes, and a tick for each label.
+    apart = next(e[0] for e in events if e[1:] == ("drop", "table-lamp"))
+    tape.add(air(1.1, 140, 1500, 0.4), apart + 0.05, 0.11, 0.1, 0.4)
+    for i, m in enumerate((74, 78, 81, 83, 86, 90)): tape.add(string(m, 2.4, 0.34, rings=0.7), apart + 0.12 + 0.13 * i, 0.12, -0.5 + 0.2 * i, 0.6)
+    for i in range(8): tape.add(knock(1500 + 130 * i, 0.03, 6500, 0.3), apart + 1.05 + 0.11 * i, 0.045, 0.45 if i % 2 == 0 else -0.45, 0.35)
     # The lamp's switch.
-    on = cuts["table-lamp"] + 5 * BEAT
+    on = cuts["table-lamp"] + 11 * BEAT
     for d, a, f in ((0, 0.30, 2100), (0.028, 0.18, 1400)): tape.add(knock(f, 0.03, 6000, 0.3), on + d, a, 0.2, 0.2)
     # The phone, and the empty room behind it: everything stops, one last chord, and the note it started on.
-    for i, m in enumerate(chords[7] + (69, 74)): tape.add(string(m, 4.2, 0.45, rings=0.95), close + i * 0.035, 0.34 if i == 0 else 0.23, (i - 3) / 5, 0.5)
-    tape.add(string(81, 3.0, 0.55), cuts["end"] + 1.75, 0.26, 0.2, 0.6)
-    tape.add(string(86, 2.6, 0.5), cuts["end"] + 2.1, 0.18, -0.2, 0.6)
+    for i, m in enumerate(chords[8] + (69, 74)): tape.add(string(m, 4.2, 0.45, rings=0.95), close + i * 0.035, 0.34 if i == 0 else 0.23, (i - 3) / 5, 0.5)
+    tape.add(string(81, 3.0, 0.55), cuts["end"] + 2 * BEAT, 0.26, 0.2, 0.6)
+    tape.add(string(86, 2.6, 0.5), cuts["end"] + 2.5 * BEAT, 0.18, -0.2, 0.6)
     x = tape.done(long)
     t = np.arange(len(x)) / R
     x *= (np.minimum(1, t / 0.03) * np.minimum(1, np.maximum(0, long - t) / 0.5))[:, None]

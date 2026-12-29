@@ -1,7 +1,7 @@
 """Films the launch video: shots.py <shot> <pieces folder> <shop folder> <out folder> [first] [last] [percent] [samples]
 Things move by the app's own rules (Stage.swift, Solid.swift): they resist, swell out of the glass, come along at hand size, then
 burst into their parts and snap together where they land. Only the hand holding the phone is made up."""
-import math, random, sys
+import json, math, random, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import bpy
@@ -11,12 +11,19 @@ import room
 
 FPS, WIDE, HIGH = 30, 1080, 1350
 PAGE = (1440, 933)                                 # the shop page, in its own points
-TILES = {"armchair": (48, 132, 774, 700, 774), "table-lamp": (846, 132, 546, 305, 305), "side-table": (846, 529.6, 546, 305, 305),
-         "sideboard": (48, 132, 888, 330, 495)}   # this one on the shop's second page   # left, top, width, height, how tall the whole photo would be
+TILES = {"armchair": (98, 176, 620, 700, 700), "table-lamp": (846, 132, 546, 305, 305), "side-table": (846, 529.6, 546, 305, 305),
+         "sideboard": (48, 132, 888, 330, 495)}         # left, top, width, height, how tall the whole photo would be
 # Where everything ends up: spot, then how far it's turned after landing, in degrees.
 HOME = {"armchair": ((0.34, 1.02, 0), 0), "side-table": ((1.05, 1.0, 0), 0), "table-lamp": ((1.05, 1.0, 0.5), 0), "sideboard": ((0.98, 2.13, 0), 0),
         "lamp": ((-0.42, 1.86, 0), 0), "guitar": ((-0.2, 1.98, 0), 0), "monstera": ((2.12, 1.8, 0), 0)}
 FACES = {"armchair": 14, "side-table": -28, "table-lamp": 8, "sideboard": 0, "lamp": -8, "guitar": 14, "monstera": 20}
+
+
+# The lamp's slow take-apart, which is the film's own and not the app's: how far each part floats up, then out (all in metres),
+# and which side its label goes. The names are the ones Claude gave the parts when it built the lamp.
+APART = {"foot pad": (0, 0), "body": (0.06, 0), "button ring": (0.06, 0.06), "button": (0.06, 0.11), "brass collar": (0.125, 0), "light cup": (0.165, 0), "diffuser": (0.225, 0),
+         "arm ball": (0.25, 0.02), "shade arm": (0.275, 0.03), "arm mount": (0.30, 0.04), "shade lining": (0.41, 0), "shade": (0.57, 0)}
+TAGS = [("shade", 1), ("shade lining", -1), ("shade arm", 1), ("diffuser", -1), ("light cup", 1), ("brass collar", -1), ("body", 1), ("button", -1)]
 
 
 def smooth(x): x = min(max(x, 0), 1); return x * x * (3 - 2 * x)
@@ -55,6 +62,8 @@ def hand(t, seed, much=1.0):
 class Film:
     def __init__(self, pieces, shop, shown, page, percent=100, samples=96):
         self.pieces = Path(pieces)
+        real = Path(shop) / "listing.json"          # a real page the armchair comes off, if there is one: where it is on it
+        self.listing = json.loads(real.read_text()) if real.exists() else None
         self.display = room.room(Path(shop) / page, 1.62)
         self.cam = room.set_up(WIDE, HIGH, samples, percent)
         self.things, self.lights = {}, {}
@@ -67,8 +76,9 @@ class Film:
 
     def thing(self, name):
         t = room.made(self.pieces / f"{name}.bin", name)
+        self.sewn(t)
         room.strong(t)
-        if name == "armchair": room.strong(t, 1.0, 0.8, -1)   # white cloth burns out in this sun
+        if name == "armchair": room.strong(t, *(self.listing.get("color", (1, 1)) if self.listing else (1.0, 0.8)), -1)   # white cloth burns out in this sun
         if name == "armchair": self.loops(t)
         root, turn = (room.link(bpy.data.objects.new(f"{name} {k}", None)) for k in ("root", "turn"))
         turn.parent, t["hold"].parent = root, turn
@@ -79,9 +89,25 @@ class Film:
         self.things[name] = t
         return t
 
+    def sewn(self, t):
+        """Seams come and go with what they're sewn to."""
+        box = lambda o: np.array([o.bound_box[0], o.bound_box[6]])
+        whole, seams = [p for p in t["parts"] if "seam" not in p[0].name], [p for p in t["parts"] if "seam" in p[0].name]
+        t["parts"] = whole[:]
+        for o, _ in seams:
+            mate = min(whole, key=lambda p: np.abs(box(p[0]) - box(o)).sum())
+            t["parts"].insert(t["parts"].index(mate) + 1, (o, mate[1]))
+
     def loops(self, t):
         """Bouclé is made of little loops, too small for the workshop's pictures."""
-        for m in t["mats"]:
+        hard = [o for o, _ in t["parts"] if any(w in o.name.lower() for w in ("base", "plinth", "foot", "feet", "leg", "swivel", "ring", "wood"))]
+        cloth = list(t["mats"])
+        for m in cloth:
+            if any(o.data.materials[0] == m for o in hard):
+                plain = m.copy(); t["mats"].append(plain)
+                for o in hard:
+                    if o.data.materials[0] == m: o.data.materials[0] = plain
+        for m in cloth:
             tree = m.node_tree
             p = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
             at, curl, b = tree.nodes.new("ShaderNodeTexCoord"), tree.nodes.new("ShaderNodeTexVoronoi"), tree.nodes.new("ShaderNodeBump")
@@ -181,9 +207,10 @@ class Film:
 
 class Pull:
     """One thing, from the page to the floor. The same sums as Stage.step."""
-    def __init__(self, film, name, press, let_go, build=1.5, start_held=False):
-        self.f, self.t, self.press, self.let_go, self.build = film, film.thing(name), press, let_go, build
+    def __init__(self, film, name, press, let_go, build=1.5, start_held=False, apart=0):
+        self.f, self.t, self.press, self.let_go, self.build, self.apart = film, film.thing(name), press, let_go, build, apart
         t = self.t
+        if apart: t["parts"].sort(key=lambda p: APART[p[0].name.split(".")[0].rstrip(" 0123456789")][0])
         self.spot = Vector(HOME[name][0])
         self.state, self.lift, self.built, self.plucked, self.tension = "screen", 0.0, 0.0, None, 0.0
         # It leaves the page still shining like the page, and settles into the room's own light.
@@ -208,6 +235,15 @@ class Pull:
             self.home = film.at(x + w / 2, y + h / 2)
             self.rest_scale = side / PAGE[1] * 0.1945 / (2.1 * t["reach"])
             self.tilt = film.out @ rx(t["pitch"]) @ rz(-t["yaw"])
+            self.shape = np.array([v.co - t["middle"] for o, _ in t["parts"] for v in o.data.vertices.values()[::7]])
+            if name == "armchair" and film.listing:
+                # Lines the solid up with its own photo, edge to edge.
+                across, down = film.out @ Vector((1, 0, 0)), film.out @ Vector((0, 0, -1))
+                spots = self.shape @ np.array(self.tilt).T
+                (l, r), (u, d) = ((float((spots @ np.array(k)).min()), float((spots @ np.array(k)).max())) for k in (across, down))
+                x0, y0, x1, y1 = film.listing["thing"]
+                self.rest_scale = ((x1 - x0) * 0.3003 / PAGE[0] / (r - l) + (y1 - y0) * 0.1945 / PAGE[1] / (d - u)) / 2
+                self.home = film.at((x0 + x1) / 2, (y0 + y1) / 2) - (across * (l + r) + down * (u + d)) / 2 * self.rest_scale
         if start_held: self.state, self.lift, self.scale, self.hold, self.offset, self.center, self.turn = "held", 1.0, self.hand_scale, 0.42, Vector(), None, None
         else: self.rest()
 
@@ -243,7 +279,8 @@ class Pull:
                 self.facing = rz(math.radians(FACES[t["name"]])).to_quaternion()
         elif self.state == "placed":
             k = ease(0.13)
-            self.built = min(1, self.built + dt / self.build)
+            if not self.apart or self.built < 0.28 or now > self.let_go + self.apart: self.built = min(1, self.built + dt / self.build)
+            self.since = now - self.let_go
             self.lift += (1 - self.lift) * k
             self.scale += (1 - self.scale) * k
             self.turn = self.turn.slerp(self.facing, k)
@@ -253,19 +290,45 @@ class Pull:
         t, out = self.t, self.f.out.to_quaternion() if self.state != "placed" and "tilt" in self.__dict__ else self.turn
         show = self.state != "screen"
         for o, _ in t["parts"]: o.hide_render = not show
-        t["root"].location, t["root"].rotation_quaternion, t["root"].scale = self.center, out, (1, max(0.02, smooth(self.lift / 0.6)), 1)
+        deep, spot = max(0.02, smooth(self.lift / 0.6)), self.center
+        if self.state in ("gripped", "held") and "normal" in self.__dict__:      # only if it came off the screen in this shot
+            # Swells out of the glass, never back into it.
+            back = -float((self.shape @ np.array(self.turn.inverted() @ self.normal)).min()) * self.scale * deep + 0.0005
+            spot = spot + self.normal * max(0, back - (spot - self.home).dot(self.normal))
+        t["root"].location, t["root"].rotation_quaternion, t["root"].scale = spot, out, (1, deep, 1)
         t["turn"].rotation_quaternion, t["turn"].scale = out.inverted() @ self.turn, [self.scale] * 3
         b = self.built if self.state == "placed" else 1
         burst, n = smooth(b / 0.22), len(t["parts"])
         for i, (o, away) in enumerate(t["parts"]):
-            if "lining" in o.name: i -= 1               # goes home inside its shade, not after it
+            if "lining" in o.name or "seam" in o.name: i -= 1               # goes home inside its shade, or on its cushion, not after it
             home = smooth((b - 0.3 - 0.5 * i / n) / 0.2)
+            if self.apart and self.state == "placed":
+                up, wide = APART[o.name.split(".")[0].rstrip(" 0123456789")]
+                burst = smooth((self.since - 0.08) / 1.0)
+                away = Vector((away.x, away.y, 0)).normalized() * wide + Vector((0, 0, up + 0.004 * math.sin(1.7 * self.since + i)))
             o.location = (0, 0, 0) if b >= 1 else away * burst * (1 - home)
+
+    def tags(self):
+        """Where each label points: the edge of its part, as the camera sees it."""
+        if not self.apart or self.state != "placed": return []
+        out, across = [], self.f.view[1] @ Vector((1, 0, 0))
+        for i, (name, side) in enumerate(TAGS):
+            shown = smooth((self.since - 1.0 - 0.11 * i) / 0.22) * (1 - smooth((self.since - self.apart + 0.22) / 0.2))
+            o = max((o for o, _ in self.t["parts"] if o.name.split(".")[0].rstrip(" 0123456789") == name), key=lambda o: side * across.dot(self.turn @ o.location))
+            if name == "shade arm": o = max((o for o, _ in self.t["parts"] if o.name.startswith(name)), key=lambda o: side * across.dot(self.turn @ (sum((Vector(c) for c in o.bound_box), Vector()) / 8)))
+            box = [Vector(c) for c in o.bound_box]
+            mid, half = sum(box, Vector()) / 8, (box[6].x - box[0].x) / 2
+            if name == "body": mid.z = box[0].z + 0.045           # its widest part
+            p = self.spot + self.turn @ (mid + o.location) + across * side * half * (0.93 if half > 0.02 else 0.4)
+            if shown > 0: out.append([name, side, *self.f.seen(p), shown])
+        return out
 
     def key(self, f):
         t = self.t
         for m, p in self.lit:
             p.default_value = 0.14 + 1.5 * (1 - smooth((self.lift - 0.3) / 0.7)) if self.state != "placed" else 0.14 * max(0, 1 - self.built * 6)
+            # Up there the parts are out of the sun, so they get a little of their own light until they're home.
+            if self.apart and self.state == "placed": p.default_value += 0.5 * smooth(self.since / 0.9) * (1 - smooth((self.built - 0.6) / 0.4))
             p.keyframe_insert("default_value", frame=f)
         for o in (t["root"], t["turn"]):
             for p in ("location", "rotation_quaternion", "scale"): o.keyframe_insert(p, frame=f)
@@ -295,9 +358,11 @@ def shot(film, name):
         return 2 * BEAT, eye, at, 58, [Pull(film, name, 0, 0.1, 1.15, True)], None, None
     if name == "table-lamp":
         L = film.at(1119, 300)
-        eye = Path3((0, L + n * 0.33), (0.3, L + n * 0.32), (0.62, L + n * 0.46 + up * 0.05), (1.1, (-0.35, -0.62, 1.26)), (1.75, (0.5, -0.42, 1.18)), (4.0, (0.78, -0.02, 0.98)))
-        at = Path3((0, L), (0.35, L), (0.7, L + Vector((0.05, 0.1, -0.03))), (1.2, (0.35, 0.9, 0.55)), (1.75, (1.0, 1.0, 0.58)), (4.0, (1.02, 1.0, 0.66)))
-        return 6 * BEAT, eye, at, 58, [Pull(film, name, 0.16, 3 * BEAT, 1.4)], 5 * BEAT, (0.55, 1.05)
+        round_it = lambda a, r, z: (1.05 + r * math.sin(math.radians(a)), 1.0 - r * math.cos(math.radians(a)), z)
+        eye = Path3((0, L + n * 0.35), (0.5, L + n * 0.33), (0.85, L + n * 0.46 + up * 0.05), (1.4, (-0.35, -0.62, 1.26)), *((t, round_it(a, r, z)) for t, a, r, z in
+                    ((2.1, -28, 1.42, 1.22), (3.0, -25, 1.28, 1.16), (4.2, -17, 1.20, 1.13), (5.4, -7, 1.18, 1.11), (6.6, 1, 1.18, 1.09), (7.6, 5, 1.10, 1.02), (8.4, 6, 1.05, 0.98))))
+        at = Path3((0, L), (0.55, L), (0.92, L + Vector((0.05, 0.1, -0.03))), (1.5, (0.35, 0.9, 0.55)), (2.1, (1.0, 1.0, 0.62)), (3.3, (1.05, 1.0, 0.95)), (6.95, (1.05, 1.0, 0.95)), (7.85, (1.04, 1.0, 0.68)), (8.4, (1.04, 1.0, 0.67)))
+        return 12 * BEAT, eye, at, 58, [Pull(film, name, 0.38, 3.5 * BEAT, 1.4, apart=4.05)], 11 * BEAT, (0.78, 1.35)
     if name == "page":
         S = film.at(492, 297)
         eye = Path3((0, S + n * 0.37), (0.3, S + n * 0.35), (0.66, S + n * 0.46 + up * 0.03), (1.05, (-0.78, -0.62, 1.2)), (1.6, (-0.3, -1.0, 1.36)))
@@ -321,9 +386,9 @@ def shot(film, name):
         return 4 * BEAT, eye, at, Path3((0, 60), (1.25, 56), (2.5, CROP), (3.0, CROP)), [], -1, None
     if name == "end":
         near = 0.0673 * 1.25 / 2 / math.tan(math.radians(29))
-        eye = Path3((0, PHONE - Vector((0, near, 0))), (0.25, PHONE - Vector((0, near, 0))), (1.0, PHONE + Vector((0.008, -0.165, 0.008))), (1.9, PHONE + Vector((-0.014, -0.243, 0.028))), (4.6, PHONE + Vector((-0.026, -0.262, 0.033))))
-        at = Path3((0, PHONE), (0.25, PHONE), (1.0, PHONE + Vector((0, 0, 0.012))), (1.9, PHONE + Vector((0, 0, 0.044))), (4.6, PHONE + Vector((0, 0, 0.046))))
-        return 4.6, eye, at, 58, [], None, None
+        eye = Path3((0, PHONE - Vector((0, near, 0))), (0.25, PHONE - Vector((0, near, 0))), (1.0, PHONE + Vector((0.008, -0.165, 0.008))), (1.9, PHONE + Vector((-0.014, -0.226, 0.016))), (3.5, PHONE + Vector((-0.024, -0.244, 0.02))))
+        at = Path3((0, PHONE), (0.25, PHONE), (1.0, PHONE), (1.9, PHONE + Vector((0, 0, 0.004))), (3.5, PHONE + Vector((0, 0, 0.005))))
+        return 5 * BEAT, eye, at, 58, [], None, None
     raise SystemExit(f"no shot called {name}")
 
 
@@ -338,8 +403,9 @@ BEFORE["end"] = []                                 # the real room, which never 
 
 def page(name, taken):
     """The picture on the laptop, with a hole where each thing was."""
-    if name == "page": return "more-sideboard.png" if "sideboard" in taken else "more.png"
-    return "page" + "".join(f"-{n}" for n in ("armchair", "side-table", "table-lamp") if n in taken) + ".png"
+    if name == "armchair": return "amazon-armchair.png" if taken else "amazon.png"
+    if name in ("side-table", "table-lamp"): return "page-side-table-table-lamp.png" if "table-lamp" in taken else "page-side-table.png"
+    return "more-sideboard.png" if "sideboard" in taken else "more.png"
 
 
 def phone_screen(film, out):
@@ -455,7 +521,7 @@ def play(film, name, shop):
             elif pull.state == "placed" and t < pull.let_go + 0.16: note["going"] = [thumb[0], thumb[1], (t - pull.let_go) / 0.16]
             small = pull.t["size"].length < 0.7
             note["hint"] = {"screen": START, "gripped": START, "held": LET_TABLE if small else LET, "placed": DRAG if done else None}[pull.state]
-            note["state"], note["built"] = pull.state, pull.built
+            note["state"], note["built"], note["tags"] = pull.state, pull.built, pull.tags()
         notes.append(note)
     if pull and pull.plucked:
         # Now that the moment is known, the sparks can fly from where it came loose.
@@ -474,7 +540,7 @@ def play(film, name, shop):
 
 
 if __name__ == "__main__":
-    import json, time
+    import time
     name, pieces, shop, out = sys.argv[1:5]
     first, last, percent, samples, every = (int(a) for a in (sys.argv[5:] + ["0", "-1", "100", "96", "1"][len(sys.argv) - 5:]))
     began = time.time()

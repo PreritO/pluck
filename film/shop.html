@@ -23,19 +23,19 @@ figcaption span{font-weight:500;color:#7b756c;font-size:15.5px}
 <div class="bar"><i style="background:#ee6a5f"></i><i style="background:#f5bd4f"></i><i style="background:#61c454"></i><b>Living room furniture</b></div>
 <nav><strong>Living room</strong><span>Seating</span><span>Tables</span><span>Lighting</span><span>Storage</span><span>Basket</span></nav>
 <main>
-<figure class="big" id="armchair"><div></div><figcaption>Bouclé armchair<em style="font-style:normal">$640</em><span>32.6" W × 30.4" D × 29.2" H</span></figcaption></figure>
-<figure class="side" id="table-lamp"><div></div><figcaption>Mushroom lamp<em style="font-style:normal">$120</em><span>12.6" W × 12.6" D × 16.5" H</span></figcaption></figure>
-<figure class="side" id="side-table"><div></div><figcaption>Side table<em style="font-style:normal">$95</em><span>15.8" W × 15.8" D × 20.5" H</span></figcaption></figure>
+<figure class="big" data-photo="guitar"><div></div><figcaption>Acoustic guitar<em style="font-style:normal">$310</em><span>16" W × 14.6" D × 41.2" H</span></figcaption></figure>
+<figure class="side" data-photo="table-lamp"><div></div><figcaption>Mushroom lamp<em style="font-style:normal">$120</em><span>12.6" W × 12.6" D × 16.5" H</span></figcaption></figure>
+<figure class="side" data-photo="side-table"><div></div><figcaption>Side table<em style="font-style:normal">$95</em><span>15.8" W × 15.8" D × 20.5" H</span></figcaption></figure>
 </main>
 <main class="more" hidden>
-<figure class="wide" id="sideboard"><div></div><figcaption>Slatted sideboard<em style="font-style:normal">$890</em><span>66.9" W × 17.7" D × 29.5" H</span></figcaption></figure>
-<figure class="tall" id="lamp"><div></div><figcaption>Arc lamp<em style="font-style:normal">$260</em><span>50.5" W × 24.7" D × 78.7" H</span></figcaption></figure>
-<figure id="guitar"><div></div><figcaption>Acoustic guitar<em style="font-style:normal">$310</em><span>16" W × 14.6" D × 41.2" H</span></figcaption></figure>
-<figure id="monstera"><div></div><figcaption>Monstera<em style="font-style:normal">$75</em><span>36.4" W × 31.3" D × 44.9" H</span></figcaption></figure>
+<figure class="wide" data-photo="sideboard"><div></div><figcaption>Slatted sideboard<em style="font-style:normal">$890</em><span>66.9" W × 17.7" D × 29.5" H</span></figcaption></figure>
+<figure class="tall" data-photo="lamp"><div></div><figcaption>Arc lamp<em style="font-style:normal">$260</em><span>50.5" W × 24.7" D × 78.7" H</span></figcaption></figure>
+<figure data-photo="guitar"><div></div><figcaption>Acoustic guitar<em style="font-style:normal">$310</em><span>16" W × 14.6" D × 41.2" H</span></figcaption></figure>
+<figure data-photo="monstera"><div></div><figcaption>Monstera<em style="font-style:normal">$75</em><span>36.4" W × 31.3" D × 44.9" H</span></figcaption></figure>
 </main>
 <script>
 const gone = new URLSearchParams(location.search).getAll('gone'), at = new URLSearchParams(location.search).get('photos')
 if (location.search.includes('more')) for (const m of document.querySelectorAll('main')) m.hidden = !m.hidden
-for (const f of document.querySelectorAll('figure')) f.firstElementChild.style.backgroundImage = `url("${at}/${f.id}${gone.includes(f.id) ? '-gone' : ''}.png")`
-if (location.search.includes('where')) onload = () => document.title = JSON.stringify([...document.querySelectorAll('figure')].map(f => { const r = f.firstElementChild.getBoundingClientRect(); return [f.id, r.x, r.y, r.width, r.height] }))
+for (const f of document.querySelectorAll('figure')) f.firstElementChild.style.backgroundImage = `url("${at}/${f.dataset.photo}${gone.includes(f.dataset.photo) ? '-gone' : ''}.png")`
+if (location.search.includes('where')) onload = () => document.title = JSON.stringify([...document.querySelectorAll('figure')].map(f => { const r = f.firstElementChild.getBoundingClientRect(); return [f.dataset.photo, r.x, r.y, r.width, r.height] }))
 </script>

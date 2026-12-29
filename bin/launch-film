@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Films the launch video, build/launch/pluck-launch.mp4 (1080x1350, 30 fps): a flat being furnished from a laptop. About 40 minutes on an M5 Pro.
+# Films the launch video, build/launch/pluck-launch.mp4 (1080x1350, 30 fps): a flat being furnished from a laptop. About 50 minutes on an M5 Pro.
 # Needs bin/workshop, ffmpeg, Google Chrome (to draw the shop page) and python3 with numpy and Pillow.
 # The furniture comes from the workshop: make each piece from its design's picture with pluck3d --craft, and put it in build/launch/pieces/<name>.bin.
 # Give it a size and quality for a quick look, such as: bin/launch-film 35 10
@@ -20,18 +20,30 @@ draw() { # <page and what to ask of it> <picture> <width> <height>
   [[ -s $2 ]] || { echo "Chrome didn't draw $1"; exit 1; }
 }
 
-if [[ ! -f $shop/more-sideboard.png ]]; then
+if [[ ! -f $shop/monstera-gone.png ]]; then
   "$blender" film/shop.py $out/pieces $shop armchair=#b9603c side-table=#e9c9bd:1.79 table-lamp=#27564f:1.79 \
     sideboard=#8a9c92:2.69 lamp=#c98f3a:0.604 guitar=#3c4f6b:1.49 monstera=#e6bfae:1.49 > $out/shop.log 2>&1
-  gone="" name=page
-  draw "shop.html?photos=$shop" $shop/page.png 1440 933
-  for n in armchair side-table table-lamp; do gone+="&gone=$n" name+=-$n; draw "shop.html?photos=$shop$gone" $shop/$name.png 1440 933; done
-  draw "shop.html?photos=$shop&more" $shop/more.png 1440 933
-  draw "shop.html?photos=$shop&more&gone=sideboard" $shop/more-sideboard.png 1440 933
 fi
+page() { draw "$1?photos=$shop$2" $shop/$3.png 1440 933; }      # <page> <what's been taken from it> <picture>
+# The armchair comes off a real page if you give it one, in build/launch/listing: page.png (a screenshot), page-gone.png (the same without the thing) and
+# listing.json ({"at": address, "name": tab, "thing": [left, top, right, bottom] on the 1440x933 screen, "color": [how much more colorful, how much brighter]}). Otherwise off a stand-in.
+real=$out/listing
+if [[ -f $real/page.png ]]; then
+  cp $real/listing.json $shop/
+  says=$(python3 -c 'import json, sys, urllib.parse; print("&" + urllib.parse.urlencode({k: json.load(open(sys.argv[1]))[k] for k in ("at", "name")}, quote_via=urllib.parse.quote))' $real/listing.json)
+  draw "browser.html?shot=file://$real/page.png$says" $shop/amazon.png 1440 933
+  draw "browser.html?shot=file://$real/page-gone.png$says" $shop/amazon-armchair.png 1440 933
+else
+  page amazon.html "" amazon
+  page amazon.html "&gone" amazon-armchair
+fi
+page shop.html "&gone=side-table" page-side-table
+page shop.html "&gone=side-table&gone=table-lamp" page-side-table-table-lamp
+page shop.html "&more" more
+page shop.html "&more&gone=sideboard" more-sideboard
 i=0
 python3 -c 'import sys; sys.path.insert(0, "film"); import finish; print("\n".join(finish.HINTS))' | while read -r hint; do draw "overlay.html?hint=${hint// /%20}" $out/ui/hint$i.png 1080 1350; i=$((i + 1)); done
-draw "overlay.html?end" $out/ui/end.png 1080 1350
+python3 -c 'import sys; sys.path.insert(0, "film"); import finish; [print(f"{k}\t{v}") for k, v in finish.LABELS.items()]' | while IFS=$'\t' read -r part label; do draw "overlay.html?label=${label// /%20}" $out/ui/label-${part// /-}.png 1080 1350; done
 
 # One at a time: two at once only fight over the graphics chip. Frames already there are kept, so it can be stopped and started.
 for n in armchair side-table table-lamp page sideboard lamp guitar monstera room end; do

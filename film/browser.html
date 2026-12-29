@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8">
+<!-- A plain browser window around a screenshot of a real page, for the laptop in the film: browser.html?shot=<picture>&at=<address>&name=<tab>.
+     The screenshot is the maker's own and stays out of the repo. -->
+<style>
+*{box-sizing:border-box;margin:0}
+body{width:1440px;height:933px;overflow:hidden;background:linear-gradient(105deg,#b9a99a,#8f9aa3 55%,#6f7f8c);font:500 15px system-ui;-webkit-font-smoothing:antialiased;color:#2b2a28}
+.menu{height:34px;background:#f3f0ec;display:flex;align-items:center;gap:22px;padding:0 20px;font-size:15px}
+.menu b{font-weight:700}.menu span:last-child{margin-left:auto}
+.tabs{height:42px;background:#dcd8d2;display:flex;align-items:flex-end;padding-left:20px;gap:9px;border-radius:11px 11px 0 0}
+.tabs i{width:13px;height:13px;border-radius:50%;margin-bottom:14px}
+.tabs div{margin-left:16px;height:34px;width:330px;border-radius:10px 10px 0 0;background:#fbfaf8;line-height:34px;padding:0 16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+.bar{height:46px;background:#fbfaf8;border-bottom:1px solid #dedad4;display:flex;align-items:center;gap:24px;padding:0 22px;color:#77736d;font-size:22px}
+.bar b{flex:1;height:33px;border-radius:17px;background:#ece9e4;font:500 17px/33px system-ui;padding-left:18px;color:#2b2a28}
+img{display:block;width:1440px;border-radius:0 0 11px 11px}
+</style>
+<div class="menu"><b>Browser</b><span>File</span><span>Edit</span><span>View</span><span>History</span><span>Window</span><span>9:41</span></div>
+<div class="tabs"><i style="background:#ee6a5f"></i><i style="background:#f5bd4f"></i><i style="background:#61c454"></i><div></div></div>
+<div class="bar"><span>‹</span><span>›</span><b></b></div>
+<img>
+<script>
+const q = new URLSearchParams(location.search)
+document.querySelector('img').src = q.get('shot')
+document.querySelector('.bar b').textContent = q.get('at')
+document.querySelector('.tabs div').textContent = q.get('name')
+</script>

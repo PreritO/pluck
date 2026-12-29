@@ -1,15 +1,12 @@
 <!doctype html><meta charset="utf-8">
-<!-- What Pluck draws over the camera: its hints, at the size they have on the phone, and the title at the end. -->
+<!-- What Pluck draws over the camera: its hints, at the size they have on the phone. The film adds a few labels. -->
 <style>
 *{box-sizing:border-box;margin:0}
 body{width:1080px;height:1350px;background:transparent;color:#fff;font-family:-apple-system,system-ui;-webkit-font-smoothing:antialiased;overflow:hidden}
 .hint{position:absolute;top:64px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:44px;font-weight:600;letter-spacing:-.01em;line-height:50px;padding:27px 45px;border-radius:99px}
-.end{position:absolute;left:0;right:0;top:112px;text-align:center}
-.end h1{font-size:176px;font-weight:800;letter-spacing:-.045em;line-height:1}
-.end .small{font-size:33px!important;font-weight:500!important;letter-spacing:-.005em!important;margin-top:14px!important;opacity:.92}
-.end p{font-size:47px;font-weight:600;letter-spacing:-.015em;margin-top:20px}
+.label{position:absolute;left:40px;top:40px;white-space:nowrap;font-size:33px;font-weight:600;letter-spacing:-.01em;line-height:40px}
 </style><body><script>
 const q = new URLSearchParams(location.search)
 if (q.get('hint')) document.body.innerHTML = `<div class="hint">${q.get('hint')}</div>`
-if (q.has('end')) document.body.innerHTML = `<div class="end"><h1>Pluck</h1><p>Pull things out of your screen.</p><p class="small">Free and open source, for iPhone and Mac</p></div>`
+if (q.get('label')) document.body.innerHTML = `<div class="label">${q.get('label')}</div>`
 </script>

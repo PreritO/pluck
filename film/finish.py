@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ORDER = ["armchair", "side-table", "table-lamp", "page", "sideboard", "lamp", "guitar", "monstera", "room", "end"]
 WIDE, HIGH, FPS = 1080, 1350, 30
+LABELS = {"shade": "Shade", "shade lining": "Shade lining", "shade arm": "Shade arms", "diffuser": "Diffuser", "light cup": "Light cup", "brass collar": "Brass collar", "body": "Body", "button": "Button"}
 HINTS = ["Hold your thumb on anything on the screen", "Point at the floor and let go"]
 
 
@@ -59,6 +60,36 @@ class App:
         return im
 
 
+class Labels:
+    """The names of a thing's parts, in two columns beside it, each with a line to its part."""
+    LEFT, RIGHT, TALL = 296, WIDE - 296, 62
+    def __init__(self, ui):
+        self.words = {}
+        for n in LABELS:
+            w = Image.open(Path(ui) / f"label-{n.replace(' ', '-')}.png").convert("RGBA").resize((WIDE, HIGH), Image.LANCZOS).getchannel("A")
+            box = w.getbbox()
+            self.words[n] = w.crop((box[0], 40, box[2], 80))       # every line of type sits at the same height
+
+    def draw(self, im, tags):
+        for name, side, x, y, a in tags:
+            w, x, y = self.words[name], x * WIDE, y * HIGH
+            wide, edge = w.width + 44, (self.LEFT if side < 0 else self.RIGHT) - side * 14 * (1 - a)
+            left, top = (edge - wide if side < 0 else edge), y - self.TALL / 2
+            k = 4                                                  # drawn big, then shrunk, so the edges are smooth
+            x0, y0, x1, y1 = (int(v) for v in (min(left, x) - 12, top - 4, max(left + wide, x) + 12, top + self.TALL + 4))
+            size = (x1 - x0, y1 - y0)
+            put = lambda *v: [(p - (x0, y0)[i % 2]) * k for i, p in enumerate(v)]
+            pill, line = (Image.new("L", (size[0] * k, size[1] * k)) for _ in range(2))
+            ImageDraw.Draw(pill).rounded_rectangle(put(left, top, left + wide, top + self.TALL), self.TALL / 2 * k, fill=255)
+            d, tip = ImageDraw.Draw(line), edge + (x - edge) * smooth(a * 1.4)
+            d.line(put(edge, y, tip, y), fill=235, width=3 * k)
+            d.ellipse(put(tip - 7, y - 7, tip + 7, y + 7), fill=255)
+            for m, colour, much in ((line, (255, 255, 255), a), (pill, (30, 28, 27), 0.86 * a)):
+                m = m.resize(size, Image.LANCZOS).point(lambda v: int(v * much))
+                im.paste(colour, (x0, y0), m)
+            im.paste((255, 255, 255), (round(left + 22), round(top + 11)), w.point(lambda v: int(v * a)))
+
+
 yy, xx = np.mgrid[0:HIGH, 0:WIDE].astype(np.float32)
 CORNERS = 1 - 0.17 * np.clip((((xx / WIDE - 0.5) / 0.5) ** 2 + ((yy / HIGH - 0.5) / 0.5) ** 2) / 2, 0, 1)[..., None] ** 1.6
 
@@ -81,8 +112,7 @@ def camera(im, rng):
 
 
 def frames(folder, ui, every=1):
-    app, rng = App(ui), np.random.default_rng(5)
-    title = Image.open(Path(ui) / "end.png").convert("RGBA").resize((WIDE, HIGH), Image.LANCZOS)
+    app, labels, rng = App(ui), Labels(ui), np.random.default_rng(5)
     last = None
     for name in ORDER:
         d = Path(folder) / name
@@ -95,15 +125,10 @@ def frames(folder, ui, every=1):
             if name == "end" and last and f < 5: im = Image.blend(last, im, (f + 1) / 6)
             if name == "room": last = im.copy()
             im = camera(im, rng)
-            if name == "end":
-                k = smooth((t - 1.75) / 0.5)
-                if k > 0:
-                    a = title.getchannel("A")
-                    im.paste((30, 20, 12), (0, 4), a.filter(ImageFilter.GaussianBlur(16)).point(lambda v: int(v * 0.32 * k)))
-                    im.paste((255, 255, 255), (0, round(14 * (1 - k))), a.point(lambda v: int(v * k)))
-            else:
+            if name != "end":
                 # The hints explain the first pull. After that they're hidden, as the app's own switch for filming does.
                 if name != "armchair" or notes[f].get("state") == "placed": notes[f]["hint"] = None
+                labels.draw(im, notes[f].get("tags") or [])
                 app.draw(im, notes[f])
             yield name, f, im
 
