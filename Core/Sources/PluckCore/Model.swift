@@ -1,0 +1,51 @@
+import Foundation
+
+/// An object described as real-size parts. This is what Claude writes and what the phone builds.
+/// Data only, never code, so a strange picture can't make either app run anything.
+///
+/// Metres. Origin on the floor under the object's middle, y up, front facing +z, x to the viewer's right.
+public struct Model: Codable, Sendable, Equatable {
+    public var name: String
+    public var materials: [String: Material]
+    public var parts: [Part]
+    /// Roughly where the photo was taken from, in degrees. Used to compare our picture with it.
+    public var camera: Camera?
+
+    public struct Camera: Codable, Sendable, Equatable {
+        public var yaw: Float
+        public var pitch: Float
+    }
+
+    public struct Material: Codable, Sendable, Equatable {
+        public enum Pattern: String, Codable, Sendable { case plain, wood, fabric, leather, marble, wicker }
+        public var color: String
+        public var roughness: Float?
+        public var metallic: Float?
+        public var pattern: Pattern?
+    }
+
+    public struct Part: Codable, Sendable, Equatable {
+        public enum Shape: String, Codable, Sendable { case box, cylinder, tube, lathe, extrude, ellipsoid, sheet }
+        public var name: String
+        public var shape: Shape
+        public var material: String
+        public var position: [Float]?
+        /// Degrees about x, then y, then z.
+        public var rotation: [Float]?
+        /// "x", "z" or "xz": also add copies reflected across the object's middle.
+        public var mirror: String?
+
+        public var size: [Float]?       // box, ellipsoid: width, height, depth
+        public var radius: Float?       // box: corner rounding. cylinder, tube: thickness
+        public var topRadius: Float?    // cylinder
+        public var height: Float?       // cylinder
+        public var puff: Float?         // box: 0 flat to 1 overstuffed cushion
+        public var points: [[Float]]?   // tube: path [x,y,z]. lathe: profile [r,y]. extrude: outline [x,y]
+        public var depth: Float?        // extrude
+        public var flat: Float?         // tube: width of a flat strip with `radius` as half its thickness
+        public var closed: Bool?        // tube
+        public var smooth: Bool?        // tube, lathe, extrude: curve through the points
+        public var rows: [[[Float]]]?   // sheet: grid of [x,y,z] points a curved panel passes through
+        public var thickness: Float?    // sheet
+    }
+}

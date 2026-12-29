@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "PluckCore"),
         .executableTarget(name: "replay", dependencies: ["PluckCore"]),
+        .executableTarget(name: "pluck3d", dependencies: ["PluckCore"]),
         .testTarget(name: "PluckCoreTests", dependencies: ["PluckCore"]),
     ]
 )
