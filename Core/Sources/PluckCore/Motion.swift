@@ -42,6 +42,7 @@ public struct Orb: Sendable {
     private var velocity = SIMD3<Float>.zero
     private var filter = OneEuro()
     private var target: (position: SIMD3<Float>, time: Double)?
+    private var recent: [(velocity: SIMD3<Float>, time: Double)] = []
 
     /// How close, as seen on screen, a pinch must be to pick the orb up. Metres.
     public static let grabRadius: Float = 0.08
@@ -52,6 +53,7 @@ public struct Orb: Sendable {
 
     public mutating func grab(at hand: SIMD3<Float>, time: Double) {
         isHeld = true
+        recent = []
         filter.reset()
         moveHand(to: hand, time: time)
     }
@@ -59,12 +61,21 @@ public struct Orb: Sendable {
     public mutating func moveHand(to hand: SIMD3<Float>, time: Double) {
         guard isHeld else { return }
         target = (filter.update(hand, time: time), time)
+        recent.append((filter.velocity, time))
+        recent.removeAll { time - $0.time > 0.18 }
     }
 
-    public mutating func release() {
+    /// The fastest the hand moved just before now. Hands slow down as fingers open, so the speed at
+    /// the exact moment of release undersells the throw.
+    public var throwVelocity: SIMD3<Float> {
+        recent.max { simd_length($0.velocity) < simd_length($1.velocity) }?.velocity ?? .zero
+    }
+
+    /// Pass false when we merely lost sight of the hand, so the orb stays put.
+    public mutating func release(withMomentum: Bool = true) {
         guard isHeld else { return }
         isHeld = false
-        velocity = filter.velocity
+        velocity = withMomentum ? filter.velocity : .zero
         let speed = simd_length(velocity)
         if speed > 1.5 { velocity *= 1.5 / speed }
         target = nil

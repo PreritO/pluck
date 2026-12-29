@@ -1,0 +1,158 @@
+import CryptoKit
+import Foundation
+import Network
+
+/// What the phone and the Mac say to each other.
+public enum LinkMessage: Codable, Sendable, Equatable {
+    /// Mac to phone: the photo now on screen, with its real size in metres.
+    case photo(id: UUID, jpeg: Data, width: Float, height: Float)
+    /// Phone to Mac.
+    case plucked(u: Float, v: Float)
+    case incoming(u: Float, v: Float, after: Double)
+}
+
+/// Shown as a QR code on the Mac. Whoever can see the screen can connect, nobody else on the Wi-Fi can.
+public struct PairingCode: Sendable, Equatable {
+    public static let service = "_pluck._tcp"
+    public let name: String
+    public let key: Data
+
+    public init() {
+        name = "pluck-" + UUID().uuidString.prefix(8).lowercased()
+        key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    public init?(text: String) {
+        let parts = text.split(separator: "|").map(String.init)
+        guard parts.count == 3, parts[0] == "PLUCK1", parts[1].count < 40,
+              let key = Data(base64Encoded: parts[2]), key.count == 32 else { return nil }
+        name = parts[1]
+        self.key = key
+    }
+
+    public var text: String { "PLUCK1|\(name)|\(key.base64EncodedString())" }
+
+    var parameters: NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let secret = key.withUnsafeBytes { DispatchData(bytes: $0) }
+        let identity = Data("pluck".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        sec_protocol_options_add_pre_shared_key(
+            tls.securityProtocolOptions, secret as __DispatchData, identity as __DispatchData)
+        sec_protocol_options_append_tls_ciphersuite(
+            tls.securityProtocolOptions, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 2
+        let p = NWParameters(tls: tls, tcp: tcp)
+        // Lets the two talk directly, so hotel and airport Wi-Fi can't get in the way.
+        p.includePeerToPeer = true
+        return p
+    }
+}
+
+/// One phone and one Mac. Callbacks arrive on the main queue.
+public final class PeerLink: @unchecked Sendable {
+    public var onMessage: ((LinkMessage) -> Void)?
+    public var onConnected: ((Bool) -> Void)?
+
+    private let code: PairingCode
+    private let queue = DispatchQueue(label: "pluck.link", qos: .userInteractive)
+    private var listener: NWListener?
+    private var connection: NWConnection?
+    private var hosting = false
+    private var stopped = false
+    static let maxMessage = 24_000_000
+
+    public init(code: PairingCode) { self.code = code }
+
+    /// The Mac waits for a phone.
+    public func host() {
+        queue.async { [self] in
+            hosting = true
+            guard !stopped, let l = try? NWListener(using: code.parameters) else { return }
+            l.service = .init(name: code.name, type: PairingCode.service)
+            l.newConnectionHandler = { [weak self] in self?.adopt($0) }
+            l.stateUpdateHandler = { [weak self] state in
+                guard case .failed = state else { return }
+                l.cancel()
+                self?.queue.asyncAfter(deadline: .now() + 1) { self?.host() }
+            }
+            l.start(queue: queue)
+            listener = l
+        }
+    }
+
+    /// The phone looks for that Mac, and keeps looking if the link drops.
+    public func join() {
+        queue.async { [self] in
+            guard !stopped else { return }
+            let endpoint = NWEndpoint.service(name: code.name, type: PairingCode.service, domain: "local.", interface: nil)
+            adopt(NWConnection(to: endpoint, using: code.parameters))
+        }
+    }
+
+    public func stop() {
+        queue.async { [self] in
+            stopped = true
+            listener?.cancel()
+            connection?.cancel()
+        }
+    }
+
+    public func send(_ message: LinkMessage) {
+        queue.async { [self] in
+            guard let connection, let body = try? Self.encode(message) else { return }
+            connection.send(content: body, completion: .contentProcessed { _ in })
+        }
+    }
+
+    static func encode(_ message: LinkMessage) throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let body = try encoder.encode(message)
+        return withUnsafeBytes(of: UInt32(body.count).bigEndian) { Data($0) } + body
+    }
+
+    private func adopt(_ new: NWConnection) {
+        // Only touched on `queue`.
+        nonisolated(unsafe) var wasReady = false
+        new.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                // Only a phone with the right key gets this far, so it may replace the old one.
+                if connection !== new { connection?.cancel() }
+                connection = new
+                wasReady = true
+                tell(true)
+                receive(on: new)
+            case .failed, .cancelled:
+                new.stateUpdateHandler = nil
+                if connection === new { connection = nil; if wasReady { tell(false) } }
+                if !hosting { queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.join() } }
+            case .waiting where !hosting:
+                // Not found yet. Give up on this try, which lands in .cancelled and retries.
+                queue.asyncAfter(deadline: .now() + 3) { if !wasReady { new.cancel() } }
+            default: break
+            }
+        }
+        new.start(queue: queue)
+    }
+
+    private func tell(_ connected: Bool) { DispatchQueue.main.async { self.onConnected?(connected) } }
+
+    private func receive(on c: NWConnection) {
+        c.receive(minimumIncompleteLength: 4, maximumLength: 4) { [weak self] head, _, _, _ in
+            guard let head, head.count == 4 else { return c.cancel() }
+            let length = head.reduce(0) { $0 << 8 | Int($1) }
+            guard length > 0, length <= Self.maxMessage else { return c.cancel() }
+            c.receive(minimumIncompleteLength: length, maximumLength: length) { body, _, _, _ in
+                guard let self, let body, body.count == length,
+                      let message = try? PropertyListDecoder().decode(LinkMessage.self, from: body) else { return c.cancel() }
+                DispatchQueue.main.async { self.onMessage?(message) }
+                self.receive(on: c)
+            }
+        }
+    }
+}
