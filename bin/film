@@ -6,6 +6,8 @@ need ffmpeg
 xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 || { grep -E 'error:' build/mac.log | sort -u; exit 1; }
 # Its own copy, so the app can be rebuilt while the film renders.
 rm -rf build/film; mkdir -p build/film/frames
+# Gone again afterwards, or macOS may open this old copy instead of the real app.
+trap 'rm -rf build/film/PluckMac.app' EXIT
 cp -R build/mac/Build/Products/Debug/PluckMac.app build/film/
 app=build/film/PluckMac.app/Contents/MacOS/PluckMac
 jobs=()
