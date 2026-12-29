@@ -26,7 +26,17 @@ final class Card: Identifiable {
     @ObservationIgnored var reading: Task<Void, Never>?
     /// The picture to keep and to build from, once it's pulled out of the screen.
     @ObservationIgnored var photo: CGImage?
-    @ObservationIgnored var feet: Float = 0
+    @ObservationIgnored var lifted: Finder.Lifted?
+    /// A rough solid to show until Claude's is ready.
+    @ObservationIgnored var shape: Data? { didSet { tall = shape.flatMap(Shape.init)?.high.y } }
+    @ObservationIgnored private var tall: Float?
+    /// How big its picture really is, side to side, when the page says how big the thing is.
+    var side: Float? {
+        guard let printed, let lifted else { return nil }
+        // A picture taken from above makes things look taller than they are. The solid knows better.
+        if let h = printed.height, let tall { return h / tall }
+        return lifted.side(printed)
+    }
     @ObservationIgnored var work: Task<Void, Never>?
 
     // What the pull effect needs.
@@ -75,6 +85,7 @@ final class Board {
     /// Asking the user before their phone can see the whole screen.
     var asksAnywhere = false
     @ObservationIgnored let screen = Screen()
+    @ObservationIgnored private let shaper = Shaper()
     @ObservationIgnored private lazy var patch = Patch(model: self)
     /// The phone is looking at the whole display right now, because another app is in front.
     @ObservationIgnored private var live = false
@@ -128,6 +139,7 @@ final class Board {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     guard let self, !connected else { return }
                     showCode = true
+                    shaper.rest()
                     for c in all { putBack(c) }
                     look()
                 }
@@ -177,7 +189,7 @@ final class Board {
                 c.splashAt = .now
             }
         case .flip(let by): flip(by.signum())
-        case .board, .model, .found, .sized, .replaced: break
+        case .board, .shape, .model, .found, .sized, .replaced: break
         }
     }
 
@@ -215,6 +227,7 @@ final class Board {
         unpatch()
         loose = []
         guard live else { screen.stop(); schedule(); return }
+        shaper.warmUp()
         if let pretend { return screen.see(pretend) }
         guard let id = NSScreen.screens.first?.id else { return }
         screen.start(id, hiding: patch.window)
@@ -232,7 +245,9 @@ final class Board {
             guard let jpeg = await Task.detached(operation: { NSBitmapImageRep(cgImage: Maker.shrink(picture, to: 1800)).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) }).value, live else { return }
             link.send(.board(id: UUID(), jpeg: jpeg, width: w, height: h, items: [], place: [w / 2, h / 2, Float(id)], live: true))
             // A phone that dropped off and came back needs its things again.
-            for c in all where c.isOut { if let m = c.model { link.send(.model(item: c.id, model: m)) } }
+            for c in all where c.isOut {
+                if let m = c.model { link.send(.model(item: c.id, model: m)) } else if let s = c.shape { link.send(.shape(item: c.id, s)) }
+            }
         }
     }
 
@@ -251,7 +266,7 @@ final class Board {
             guard live, let seen else { return link.send(.found(item: id, nil)) }
             let w = CGFloat(picture.width), h = CGFloat(picture.height), c = Card(id: id, name: "From your screen", cutout: seen.cutout)
             c.photo = seen.photo
-            c.feet = seen.lifted.feet
+            c.lifted = seen.lifted
             loose = [c]
             if let p = seen.patch {
                 let a = seen.area, o = seen.found.rect, k = display.frame.width / w
@@ -261,6 +276,13 @@ final class Board {
             }
             let square = seen.lifted.region, r = [square.minX / w, square.minY / h, square.width / w, square.height / h].map(Float.init)
             link.send(.found(item: id, .init(id: id, name: c.name, rect: r, cutout: seen.png, feet: seen.lifted.feet)))
+            // A second later it gets a proper shape, usually before it's all the way out.
+            Task {
+                guard let png = seen.png, let shape = await shaper.shape(png), c.model == nil, all.contains(where: { $0 === c }) else { return }
+                c.shape = shape
+                link.send(.shape(item: id, shape))
+                if let side = c.side { link.send(.sized(item: id, side: side)) }
+            }
             // Reading the page takes a moment longer than finding the thing, so its real size follows.
             let window = Self.window(at: CGPoint(x: seen.found.rect.midX / w * display.frame.width, y: seen.found.rect.midY / h * display.frame.height))
             c.reading = Task {
@@ -273,7 +295,7 @@ final class Board {
                 // Only the lines about size are passed on, never the rest of the page.
                 c.printed = size
                 c.hint = words.filter { Sizes($0) != nil }.prefix(4).joined(separator: ". ")
-                link.send(.sized(item: id, side: seen.lifted.side(size)))
+                if c.model == nil, let side = c.side { link.send(.sized(item: id, side: side)) }
             }
         }
     }

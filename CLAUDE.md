@@ -6,6 +6,7 @@ iPhone AR app and Mac app (Swift, ARKit, RealityKit, SceneKit, Metal). Read PROD
   - `Stage.swift`: grip, pull, carry, place, slide, turn, send home. `Ground.swift`: where the floor is and what lands on it. `Link.swift`: encrypted phone-to-Mac link; the key is only ever in the QR code.
   - `Model.swift`: an object as real-size parts, data only. `Mesher.swift` turns parts into triangles. `Patterns.swift` draws wood, leather and so on.
   - `Puff.swift` blows a cut-out picture up into 3D at once. `Shot.swift` places a spot in a camera picture in the room, for when there is no Mac.
+  - `Shape.swift` reads the solids that `fast3d/serve.py` makes with TripoSR. `Mac/Shaper.swift` keeps that helper running while a phone is looking at the screen; `bin/fast3d` installs it. The phone shows whichever is best so far: puff, shape, Claude's model.
   - `Finder.swift` cuts out whatever is at a spot on the screen, on the phone and the Mac. `Sizes.swift` reads dimensions from a page's words.
   - `Maker.swift` (Mac): asks Claude Code (`claude -p`, the user's own sign-in) to build a model from a photo, a quick rough one beside the careful one, shows it `Studio.swift` renders beside the photo, and asks again.
 - `App/` is the iPhone app. `Solid.swift` draws one object, `Session.swift` ties it all together.

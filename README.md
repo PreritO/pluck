@@ -32,6 +32,8 @@ ID (a free one works).
    time, also trust yourself on the phone in Settings > General > VPN & Device Management.
 4. Point the phone at a picture on any screen, hold your thumb on it, and pull back when it buzzes.
 5. For the Mac app, run `bin/mac` and point the phone at the code it shows.
+6. Optional: `bin/fast3d` gives things from your Mac's screen a proper 3D shape about a second after you grab them,
+   while Claude works. It needs `brew install uv` and downloads about 2 GB.
 
 Good light helps, and so does a floor with some texture. With a free Apple ID the app stops opening after 7
 days; run `bin/phone` again.
@@ -75,6 +77,9 @@ photo ──> Claude ──> parts, in metres ──> Mac page ──encrypted W
   that picture, which tells the phone exactly where the screen is.
 - **Finding what's under your thumb.** The phone tells the Mac where you're pointing. The Mac cuts out the object there
   with Apple's Vision, on the Mac itself, and reads any dimensions in that window.
+- **A shape in a second.** With `bin/fast3d`, the Mac runs [TripoSR](https://github.com/VAST-AI-Research/TripoSR) (MIT) on
+  the cut-out, stands the shape on its feet, lines it up with the picture and wears the picture as its skin. It took 1.1
+  seconds on an M5 Pro and nothing leaves the Mac. Shiny things can get dents, and thin ones come out thick.
 - **Building from a photo.** Claude returns about 15 to 70 simple parts with real sizes, as data, never code. The
   Mac draws them beside the photo and asks Claude what looks wrong, then uses the corrected version.
 - **The pull.** `Core/Sources/PluckCore/Stage.swift` holds every rule for gripping, carrying and landing. It has no

@@ -1,0 +1,23 @@
+#!/bin/zsh
+# Installs TripoSR, which gives things a proper 3D shape in about a second on this Mac. Optional.
+# Downloads about 2 GB into ~/Library/Application Support/Pluck/fast3d. Delete that folder to undo it.
+# TripoSR is by Tripo AI and Stability AI, under the MIT licence: https://github.com/VAST-AI-Research/TripoSR
+set -eu
+here=${0:A:h}/..
+command -v uv > /dev/null || { echo "Pluck needs uv for this. Install it with: brew install uv"; exit 1; }
+home="$HOME/Library/Application Support/Pluck/fast3d"
+commit=107cefdc244c39106fa830359024f6a2f1c78871
+revision=https://huggingface.co/stabilityai/TripoSR/resolve/main
+sum=429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee
+mkdir -p "$home/weights"
+[[ -d "$home/TripoSR/.git" ]] || git clone -q https://github.com/VAST-AI-Research/TripoSR "$home/TripoSR"
+git -C "$home/TripoSR" checkout -q $commit
+right() { [[ -f "$home/weights/model.ckpt" && $(shasum -a 256 < "$home/weights/model.ckpt" | cut -c1-64) == $sum ]]; }
+right || { echo "Downloading the model, 1.7 GB..."; curl -fL# -o "$home/weights/model.ckpt" $revision/model.ckpt; }
+right || { echo "The model didn't arrive whole. Run this again."; rm -f "$home/weights/model.ckpt"; exit 1; }
+[[ -f "$home/weights/config.yaml" ]] || curl -fsSL -o "$home/weights/config.yaml" $revision/config.yaml
+[[ -x "$home/env/bin/python" ]] || uv venv -q -p 3.11 "$home/env"
+uv pip install -q -p "$home/env/bin/python" -r "$here/fast3d/requirements.txt"
+# The first run fetches one small settings file. After this it never goes online.
+"$home/env/bin/python" -I "$here/fast3d/serve.py" "$home" < /dev/null 2> "$home/log.txt" | grep -q ready \
+  && echo "Ready. Quit Pluck on your Mac and open it again." || { tail -5 "$home/log.txt"; exit 1; }

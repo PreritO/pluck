@@ -25,6 +25,8 @@ public enum LinkMessage: Codable, Sendable, Equatable {
     case found(item: UUID, Item?)
     /// Mac to phone: how big an item's cutout really is, side to side in metres, when the page says.
     case sized(item: UUID, side: Float)
+    /// Mac to phone: a rough solid made in a second, to look at until Claude's is ready. See `Shape`.
+    case shape(item: UUID, Data)
     /// Mac to phone: the solid version of an item. Sent again if Claude improves it.
     case model(item: UUID, model: Model)
     /// Phone to Mac. `pull` is 0 to 1 while a thumb holds the item, negative once let go.

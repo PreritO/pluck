@@ -196,6 +196,14 @@ final class Session: NSObject {
             if let picture = item.cutout.flatMap({ UIImage(data: $0)?.cgImage }) { puff(id, picture, feet: feet) }
             // Still holding on? Then it's in your hand already.
             if thumb != nil, let ray { act(stage.grip(id, ray)) } else { hint = start }
+        case .shape(let id, let data):
+            Task {
+                guard flat[id] != nil, let shape = await Task.detached(operation: { Shape(data) }).value,
+                      let foot = await visuals.solids[id]?.wear(shape, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
+                flat[id]!.foot = foot
+                setSide(id, flat[id]!.side, measured: flat[id]!.measured)
+                log.add("event", CACurrentMediaTime(), ["shape": shape.mesh.indices.count / 3])
+            }
         case .sized(let id, let side):
             setSide(id, side)
         case .replaced: forget("Another phone took over. Point at the code to take it back")
@@ -213,7 +221,7 @@ final class Session: NSObject {
         flat[id] = Flat(feet: feet)
         setSide(id, 0.6, measured: false)
         Task {
-            guard let foot = await visuals.solids[id]?.inflate(picture, feet: feet, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
+            guard let foot = await visuals.solids[id]?.inflate(feet: feet, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
             flat[id]!.foot = foot
             setSide(id, flat[id]!.side, measured: flat[id]!.measured)
         }

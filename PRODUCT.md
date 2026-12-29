@@ -5,7 +5,7 @@ phone back. It comes out of the screen, solid, and lands in your room at its rea
 Drag it back to the laptop and it's a picture again.
 
 **No Mac needed.** The phone alone can pull things out of any screen it can see. They come out as a puffed-up picture
-within a second. The Mac app is the upgrade: sharper, with Claude's true 3D.
+within a second. The Mac app is the upgrade: sharper, a proper shape in about a second, then Claude's true 3D.
 
 **Never leave anyone waiting.** Something solid is in your hand the moment you pull. Better versions replace it where it stands.
 
