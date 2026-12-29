@@ -13,7 +13,11 @@ xcodebuild -project Pluck.xcodeproj -scheme Pluck -destination 'generic/platform
 wait $m; mac=$?
 wait $i; ios=$?
 grep -hE 'error:' build/mac.log build/ios.log | sort -u
+# No clips means hand tracking is unproven, so never call that ok.
+clips=(clips/*.json(N))
+(( $#clips )) || echo "SKIP  clip replay (no clips, hand tracking unproven)"
 for r in "tests:$tests" "clip replay:$replay" "Mac app:$mac" "iPhone app:$ios"; do
+  [[ $r == "clip replay:0" && $#clips == 0 ]] && continue
   [[ ${r##*:} == 0 ]] && echo "ok    ${r%:*}" || echo "FAIL  ${r%:*}"
 done
 (( tests + replay + mac + ios == 0 ))

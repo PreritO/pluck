@@ -19,10 +19,10 @@ final class Visuals {
     private var flash: Float = 0
 
     /// How wide the photo is in your hand, in metres.
-    private let heldWidth: Float = 0.13
+    private let heldWidth: Float = 0.10
 
     init() {
-        let core = ModelEntity(mesh: .generateSphere(radius: 0.011), materials: [UnlitMaterial(color: .white)])
+        let core = ModelEntity(mesh: .generateSphere(radius: 0.007), materials: [UnlitMaterial(color: .white, applyPostProcessToneMap: false)])
         glow.components.set(BillboardComponent())
         halo.components.set(BillboardComponent())
         orb.addChild(core)
@@ -58,6 +58,7 @@ final class Visuals {
     func prepare() async {
         var d = UnlitMaterial.Program.Descriptor()
         d.blendMode = .add
+        d.applyPostProcessToneMap = false
         additive = await UnlitMaterial.Program(descriptor: d)
         light(glow, Self.radial([(0, .white, 0.95), (0.18, .cyan, 0.75), (0.5, .systemBlue, 0.22), (1, .black, 0)]), width: 0.09)
         light(halo, Self.radial([(0, .black, 0), (0.55, .black, 0), (0.68, .systemPurple, 0.5), (0.78, .cyan, 0.25), (1, .black, 0)]), width: 0.085)
@@ -139,7 +140,8 @@ final class Visuals {
     }
 
     private func material(_ image: CGImage, glows: Bool) -> UnlitMaterial {
-        var m = UnlitMaterial()
+        // Keep the photo's own colours: tone mapping would dull them.
+        var m = UnlitMaterial(applyPostProcessToneMap: false)
         if glows, let additive {
             m = UnlitMaterial(program: additive)
             m.writesDepth = false

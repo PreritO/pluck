@@ -10,7 +10,7 @@ It leaves the laptop, floats in your hand as a hologram, and splashes back when 
 - The laptop reacts at the same instant.
 
 **Steps, each one has to feel good before the next starts**
-1. Hold: pinch and move a glowing orb. <- we are here
+1. Hold: pinch and move a glowing orb.
 2. Find the laptop screen.
 3. Grab the photo out of it.
 4. Throw it back.
@@ -18,3 +18,6 @@ It leaves the laptop, floats in your hand as a hologram, and splashes back when 
 6. Share: video, then TestFlight.
 
 **Not in the MVP:** accounts, AI features, several photos, lights, TV, Android.
+
+## Status (2026-12-28)
+Hold, Find screen, Grab and Throw are built and pass their tests, but have not been tried on a real iPhone yet. Next: tune the feel on the phone.

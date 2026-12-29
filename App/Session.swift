@@ -107,6 +107,10 @@ final class Session: NSObject {
         guard demo == nil else { return }
         let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
         reference.name = id.uuidString
+        reference.validate { [weak self] error in
+            guard error != nil else { return }
+            DispatchQueue.main.async { self?.hint = "This photo is too plain to find. Try one with more detail" }
+        }
         runCamera(looking: reference)
     }
 

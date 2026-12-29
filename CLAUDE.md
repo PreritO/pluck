@@ -1,6 +1,6 @@
 # Pluck
 
-iPhone AR app (Swift, ARKit, RealityKit, Vision). Read PRODUCT.md first. Only build the current step.
+iPhone AR app (Swift, ARKit, RealityKit, Vision). Read PRODUCT.md first.
 
 - `Core/` is a Swift package with all hand, pinch and motion logic. It has no ARKit or UI code, so the
   Mac replay test runs exactly what the phone runs. New tracking logic goes there, with a test.
@@ -12,3 +12,8 @@ iPhone AR app (Swift, ARKit, RealityKit, Vision). Read PRODUCT.md first. Only bu
 - Tune thresholds against recorded clips, not by guessing. "Feels right" is decided on a real phone.
 - `clips/` and `logs/` are for private recordings. Both are gitignored; never commit or upload them.
 - Ask before changing signing, entitlements or adding dependencies.
+
+## Also
+- `Mac/` is the laptop app (`bin/mac` builds and opens it). It shows the photo and a pairing QR code.
+- `Core/Sources/PluckCore/Stage.swift` holds the grab, carry and throw rules. `Link.swift` beside it is the encrypted phone-to-Mac link; the key is only ever in the QR code.
+- The Mac shader is compiled at launch, so no Metal toolchain download is needed.

@@ -12,6 +12,13 @@ struct PhotoSurface: NSViewRepresentable {
         v.colorPixelFormat = .bgra8Unorm
         v.preferredFramesPerSecond = 120
         v.delegate = context.coordinator
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--frames"), args.count > i + 1 {
+            context.coordinator.saveFrames(to: URL(fileURLWithPath: args[i + 1]))
+            exit(0)
+        }
+        #endif
         return v
     }
     func updateNSView(_ v: MTKView, context: Context) { context.coordinator.photo = model.photo }
@@ -41,6 +48,39 @@ struct PhotoSurface: NSViewRepresentable {
                 pipeline = try device.makeRenderPipelineState(descriptor: d)
             } catch { model.problem = "The photo effect failed to load: \(error.localizedDescription)" }
         }
+
+        #if DEBUG
+        /// Saves the pull and splash as pictures, so the effects can be checked without a phone.
+        func saveFrames(to folder: URL) {
+            guard let device, let pipeline, let queue,
+                  let cg = SamplePhoto.make().cgImage(forProposedRect: nil, context: nil, hints: nil),
+                  let photo = try? MTKTextureLoader(device: device).newTexture(cgImage: cg, options: [.SRGB: false]) else { return }
+            let looks: [(String, Float, Float)] = [("0", 0, -1), ("1", 0.25, -1), ("2", 0.5, -1), ("3", 0.75, -1), ("4", 1, -1),
+                                                  ("5", 0.5, 0.08), ("6", 0, 0.2), ("7", 0, 0.4), ("8", 0, 0.7), ("9", 0, 1.2)]
+            for (name, out, ring) in looks {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 640, height: 400, mipmapped: false)
+                d.usage = [.renderTarget, .shaderRead]
+                let pass = MTLRenderPassDescriptor()
+                guard let target = device.makeTexture(descriptor: d), let buffer = queue.makeCommandBuffer() else { return }
+                pass.colorAttachments[0].texture = target
+                pass.colorAttachments[0].loadAction = .clear
+                pass.colorAttachments[0].storeAction = .store
+                guard let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+                var values = Values(point: SIMD2(0.35, 0.4), aspect: 1.6, out: out, ring: ring, time: 1)
+                e.setRenderPipelineState(pipeline)
+                e.setFragmentTexture(photo, index: 0)
+                e.setFragmentBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
+                e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+                e.endEncoding()
+                buffer.commit()
+                buffer.waitUntilCompleted()
+                guard let ci = CIImage(mtlTexture: target, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!]) else { return }
+                let upright = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -400))
+                try? CIContext().writePNGRepresentation(of: upright, to: folder.appending(path: "fx\(name).png"),
+                                                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            }
+        }
+        #endif
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
