@@ -7,9 +7,15 @@ import json, sys
 try: devices = json.load(open(sys.argv[1]))["result"]["devices"]
 except Exception: devices = []
 phones = [d for d in devices if d.get("hardwareProperties", {}).get("deviceType") == "iPhone"
-          and d.get("hardwareProperties", {}).get("reality") == "physical"
-          and d.get("connectionProperties", {}).get("tunnelState") != "unavailable"]
+          and d.get("hardwareProperties", {}).get("reality") != "simulated"]
+phones.sort(key=lambda d: d.get("connectionProperties", {}).get("tunnelState") == "unavailable")
 if not phones:
     sys.exit("No iPhone found. Plug it in, unlock it, tap Trust, and turn on Settings > Privacy & Security > Developer Mode.")
+if phones[0].get("connectionProperties", {}).get("pairingState") != "paired":
+    sys.exit("iPhone found but not paired. Unlock it, run: xcrun devicectl manage pair --device "
+             + phones[0]["hardwareProperties"]["udid"] + "  then tap Trust on the phone.")
+if phones[0].get("connectionProperties", {}).get("tunnelState") == "unavailable":
+    sys.exit("iPhone is paired but unreachable. Unlock it, check Settings > Privacy & Security > Developer Mode is on, "
+             "and replug the cable. If that fails, a VPN on the Mac or phone may be blocking the link.")
 print(phones[0]["hardwareProperties"]["udid"])
 P
