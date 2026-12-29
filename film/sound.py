@@ -132,10 +132,13 @@ def score(folder):
     # The lamp's switch.
     on = cuts["table-lamp"] + 11 * BEAT
     for d, a, f in ((0, 0.30, 2100), (0.028, 0.18, 1400)): tape.add(knock(f, 0.03, 6000, 0.3), on + d, a, 0.2, 0.2)
-    # The phone, and the empty room behind it: everything stops, one last chord, and the note it started on.
+    # The phone, and the empty room behind it: everything stops but one chord.
     for i, m in enumerate(chords[8] + (69, 74)): tape.add(string(m, 4.2, 0.45, rings=0.95), close + i * 0.035, 0.34 if i == 0 else 0.23, (i - 3) / 5, 0.5)
     tape.add(string(81, 3.0, 0.55), cuts["end"] + 2 * BEAT, 0.26, 0.2, 0.6)
-    tape.add(string(86, 2.6, 0.5), cuts["end"] + 2.5 * BEAT, 0.18, -0.2, 0.6)
+    # Around the phone, only echoes of the chair's note and the lamp's, then the chord comes home.
+    for name, was, side in (("end-left", "armchair", -0.3), ("end-right", "table-lamp", 0.3)):
+        for i in range(3): tape.add(string(tune[was], 2.4, 0.4, 0.004, rings=0.7), cuts[name] + i * BEAT / 4, 0.26 * 0.45 ** i, side * (-1) ** i, 0.85)
+    for i, m in enumerate((38, 50, 57, 62, 66, 69, 74)): tape.add(string(m, 4.2, 0.36, rings=0.95), cuts["end-wide"] + i * 0.05, 0.32 if i == 0 else 0.19, (i - 3) / 5, 0.6)
     x = tape.done(long)
     t = np.arange(len(x)) / R
     x *= (np.minimum(1, t / 0.03) * np.minimum(1, np.maximum(0, long - t) / 0.5))[:, None]

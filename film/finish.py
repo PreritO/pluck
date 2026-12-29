@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-ORDER = ["armchair", "side-table", "table-lamp", "page", "sideboard", "lamp", "guitar", "monstera", "room", "end"]
+ORDER = ["armchair", "side-table", "table-lamp", "page", "sideboard", "lamp", "guitar", "monstera", "room", "end", "end-left", "end-right", "end-wide"]
 WIDE, HIGH, FPS = 1080, 1350, 30
 LABELS = {"shade": "Shade", "shade lining": "Shade lining", "shade arm": "Shade arms", "diffuser": "Diffuser", "light cup": "Light cup", "brass collar": "Brass collar", "body": "Body", "button": "Button"}
 HINTS = ["Hold your thumb on anything on the screen", "Point at the floor and let go"]
@@ -125,7 +125,7 @@ def frames(folder, ui, every=1):
             if name == "end" and last and f < 5: im = Image.blend(last, im, (f + 1) / 6)
             if name == "room": last = im.copy()
             im = camera(im, rng)
-            if name != "end":
+            if not name.startswith("end"):
                 # The hints explain the first pull. After that they're hidden, as the app's own switch for filming does.
                 if name != "armchair" or notes[f].get("state") == "placed": notes[f]["hint"] = None
                 labels.draw(im, notes[f].get("tags") or [])

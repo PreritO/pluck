@@ -46,7 +46,7 @@ python3 -c 'import sys; sys.path.insert(0, "film"); import finish; print("\n".jo
 python3 -c 'import sys; sys.path.insert(0, "film"); import finish; [print(f"{k}\t{v}") for k, v in finish.LABELS.items()]' | while IFS=$'\t' read -r part label; do draw "overlay.html?label=${label// /%20}" $out/ui/label-${part// /-}.png 1080 1350; done
 
 # One at a time: two at once only fight over the graphics chip. Frames already there are kept, so it can be stopped and started.
-for n in armchair side-table table-lamp page sideboard lamp guitar monstera room end; do
+for n in armchair side-table table-lamp page sideboard lamp guitar monstera room end end-left end-right end-wide; do
   echo "Filming $n"
   "$blender" film/shots.py $n $out/pieces $shop $frames 0 -1 $percent $samples > $out/$n.log 2>&1 || { grep Error $out/$n.log; exit 1; }
 done

@@ -388,7 +388,15 @@ def shot(film, name):
         near = 0.0673 * 1.25 / 2 / math.tan(math.radians(29))
         eye = Path3((0, PHONE - Vector((0, near, 0))), (0.25, PHONE - Vector((0, near, 0))), (1.0, PHONE + Vector((0.008, -0.165, 0.008))), (1.9, PHONE + Vector((-0.014, -0.226, 0.016))), (3.5, PHONE + Vector((-0.024, -0.244, 0.02))))
         at = Path3((0, PHONE), (0.25, PHONE), (1.0, PHONE), (1.9, PHONE + Vector((0, 0, 0.004))), (3.5, PHONE + Vector((0, 0, 0.005))))
-        return 5 * BEAT, eye, at, 58, [], None, None
+        return 4 * BEAT, eye, at, 58, [], None, None
+    # Around the phone: everything's on its screen, and nothing's behind it.
+    near = lambda a, r, z: PHONE + Vector((r * math.sin(math.radians(a)), -r * math.cos(math.radians(a)), z))
+    if name == "end-left":
+        return 2 * BEAT, Path3((0, near(-27, 0.33, 0.04)), (1.4, near(-45, 0.335, 0.055))), Path3((0, PHONE + Vector((0.03, 0.05, -0.01))), (1.4, PHONE + Vector((0.055, 0.08, -0.01)))), 58, [], None, None
+    if name == "end-right":
+        return 2 * BEAT, Path3((0, near(27, 0.33, 0.05)), (1.4, near(47, 0.335, 0.065))), Path3((0, PHONE + Vector((-0.03, 0.05, -0.01))), (1.4, PHONE + Vector((-0.055, 0.08, -0.01)))), 58, [], None, None
+    if name == "end-wide":
+        return 3 * BEAT, Path3((0, (1.05, -3.12, 1.4)), (2.1, (1.15, -3.36, 1.5))), Path3((0, (0.24, 0.2, 0.74)), (2.1, (0.2, 0.2, 0.76))), 60, [], None, None
     raise SystemExit(f"no shot called {name}")
 
 
@@ -398,14 +406,14 @@ BEFORE["lamp"] = BEFORE["sideboard"] + ["sideboard"]
 BEFORE["guitar"] = BEFORE["lamp"] + ["lamp"]
 BEFORE["monstera"] = BEFORE["guitar"] + ["guitar"]
 BEFORE["room"] = BEFORE["monstera"] + ["monstera"]
-BEFORE["end"] = []                                 # the real room, which never changed
+for n in ("end", "end-left", "end-right", "end-wide"): BEFORE[n] = []          # the real room, which never changed
 
 
 def page(name, taken):
     """The picture on the laptop, with a hole where each thing was."""
     if name == "armchair": return "amazon-armchair.png" if taken else "amazon.png"
     if name in ("side-table", "table-lamp"): return "page-side-table-table-lamp.png" if "table-lamp" in taken else "page-side-table.png"
-    return "more-sideboard.png" if "sideboard" in taken else "more.png"
+    return "more-sideboard.png" if "sideboard" in taken or name.startswith("end") else "more.png"
 
 
 def phone_screen(film, out):
@@ -499,8 +507,8 @@ def play(film, name, shop):
         held = pull and pull.state == "held"
         # A phone keeps its focus on what's in front of it, and takes a moment to change its mind.
         want = (pull.center - film.view[0]).length if held and pull.lift > 0.5 else (Vector(at(t)) - film.view[0]).length
-        if name == "end": want = (PHONE - film.view[0]).length
-        focus = want if focus is None or name == "end" else focus + (want - focus) * 0.22
+        if name.startswith("end"): want = (PHONE - film.view[0]).length
+        focus = want if focus is None or name.startswith("end") else focus + (want - focus) * 0.22
         cam.data.dof.focus_distance = focus
         for p in ("location", "rotation_quaternion"): cam.keyframe_insert(p, frame=f)
         cam.data.keyframe_insert("lens", frame=f); cam.data.dof.keyframe_insert("focus_distance", frame=f)
@@ -551,7 +559,7 @@ if __name__ == "__main__":
         lit(film, None, 0)
         phone_screen(film, screen)
         film = Film(pieces, shop, ready, page(name, BEFORE[name]), percent, samples)
-    if name == "end": phone_there(film, screen)
+    if name.startswith("end"): phone_there(film, screen)
     frames, notes = play(film, name, shop)
     out.mkdir(parents=True, exist_ok=True)
     (out / "notes.json").write_text(json.dumps(notes))
