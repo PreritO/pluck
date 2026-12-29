@@ -1,0 +1,10 @@
+#!/bin/zsh
+# Copies session logs off the iPhone into logs/ and reports on the newest one.
+set -eu
+cd "${0:A:h}/.."
+mkdir -p logs
+xcrun devicectl device copy from --device "$(bin/device)" --domain-type appDataContainer \
+  --domain-identifier com.preritoberai.pluck --source Documents/logs --destination logs > /dev/null
+newest=$(find logs -name '*.jsonl' | sort | tail -1)
+[[ -n $newest ]] || { echo "No session logs on the phone yet."; exit 1; }
+bin/report "$newest"

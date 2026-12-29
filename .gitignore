@@ -4,3 +4,5 @@ build/
 *.xcodeproj/
 clips/*
 !clips/.gitkeep
+logs/
+.swiftpm/

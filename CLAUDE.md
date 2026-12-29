@@ -17,3 +17,4 @@ iPhone AR app (Swift, ARKit, RealityKit, Vision). Read PRODUCT.md first.
 - `Mac/` is the laptop app (`bin/mac` builds and opens it). It shows the photo and a pairing QR code.
 - `Core/Sources/PluckCore/Stage.swift` holds the grab, carry and throw rules. `Link.swift` beside it is the encrypted phone-to-Mac link; the key is only ever in the QR code.
 - The Mac shader is compiled at launch, so no Metal toolchain download is needed.
+- The phone app saves every hand reading and drawn frame (numbers, no video) to `Documents/logs`. `bin/pull-logs` fetches them and `bin/report` shows how steady the session was. Look there before changing tracking.

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Reports how steady one session was. Usage: bin/report logs/<file>.jsonl"""
+import json, sys, math, statistics as st
+from collections import Counter
+rows = []
+for line in open(sys.argv[1]):
+    try: rows.append(json.loads(line))
+    except ValueError: pass
+looks = [r for r in rows if r["k"] == "look"]; draws = [r for r in rows if r["k"] == "draw"]
+events = [r for r in rows if r["k"] == "event"]; screens = [r for r in rows if r["k"] == "screen"]
+def pct(v, p): v = sorted(v); return v[min(len(v) - 1, int(len(v) * p))] if v else float("nan")
+def share(n, d): return f"{100 * n / d:.0f}%" if d else "-"
+def line(name, v, k=1, unit=""): print(f"  {name:<34} typical {pct(v,.5)*k:7.1f}{unit}   bad (95%) {pct(v,.95)*k:7.1f}{unit}   worst {max(v, default=float('nan'))*k:7.1f}{unit}")
+print(f"{sys.argv[1]}: {len(looks)} hand reads, {len(draws)} drawn frames")
+if len(draws) > 1:
+    print(f"  length {draws[-1]['t'] - draws[0]['t']:.0f} s")
+    print("  room tracking:", dict(Counter(d.get("tracking") for d in draws)), " heat:", dict(Counter(d.get("heat") for d in draws)))
+    line("time between frames", [d["dt"] for d in draws], 1000, " ms")
+gaps = [b["t"] - a["t"] for a, b in zip(looks, looks[1:])]
+if gaps:
+    line("time between hand reads", gaps, 1000, " ms"); line("hand read arrives late by", [l["late"] for l in looks], 1000, " ms")
+seen = [l for l in looks if "hand" in l]
+print(f"  hand usable in {share(len(seen), len(looks))} of reads; while held {share(sum('hand' in l for l in looks if l['place']=='held'), sum(l['place']=='held' for l in looks))}")
+print(f"  lidar answered {share(sum('lidar' in l for l in seen), len(seen))}, used {share(sum(bool(l['usedLidar']) for l in seen), len(seen))}")
+def jumps(pairs, f): return [abs(f(b) - f(a)) for a, b in pairs]
+near = [(a, b) for a, b in zip(looks, looks[1:]) if "palm" in a and "palm" in b and b["t"] - a["t"] < .1]
+held = [(a, b) for a, b in near if a["place"] == "held" == b["place"]]
+depth = lambda l: l["lidar"] if l["usedLidar"] else l["palm"]
+for name, ps in (("all", near), ("held", held)):
+    if not ps: continue
+    print(f" step from one read to the next, {name} ({len(ps)}):")
+    line("distance used", jumps(ps, depth), 1000, " mm")
+    line("distance from palm size", jumps(ps, lambda l: l["palm"]), 1000, " mm")
+    both = [(a, b) for a, b in ps if "lidar" in a and "lidar" in b]
+    if both: line("distance from lidar", jumps(both, lambda l: l["lidar"]), 1000, " mm")
+    sw = [(a, b) for a, b in ps if a["usedLidar"] != b["usedLidar"]]
+    if sw: line(f"at lidar/palm swaps ({len(sw)})", jumps(sw, depth), 1000, " mm")
+    line("sideways, camera pixels", [math.dist(a["px"], b["px"]) for a, b in ps], 1, " px")
+both = [l for l in seen if "lidar" in l]
+if both: line("lidar and palm disagree by", [abs(l["lidar"] - l["palm"]) for l in both], 1000, " mm")
+if len(screens) > 1:
+    line("laptop position step", [math.dist(a["at"], b["at"]) for a, b in zip(screens, screens[1:])], 1000, " mm")
+print(" events:")
+t0 = rows[0]["t"] if rows else 0
+print("  counts:", dict(Counter(f"{e['pinch']} -> {e['effect'].split('(')[0]}" for e in events if "pinch" in e)))
+for e in events[-60:]: print(f"  {e['t'] - t0:7.2f}s ", {k: (round(v, 3) if isinstance(v, float) else v) for k, v in e.items() if k not in "kt"})
+start = None; holds = []
+for d in draws:
+    if d["place"] == "held": start = start or d["t"]
+    elif start: holds.append(d["t"] - start); start = None
+if holds: print("  how long each hold lasted (s):", [round(h, 2) for h in holds])

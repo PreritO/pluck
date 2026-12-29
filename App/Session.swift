@@ -26,6 +26,7 @@ final class Session: NSObject {
     @ObservationIgnored private var lidarUsed = false
     @ObservationIgnored let visuals = Visuals()
     @ObservationIgnored weak var view: ARView?
+    @ObservationIgnored private let log = FlightLog.shared
     @ObservationIgnored private let eyes = Eyes()
     @ObservationIgnored private let haptics = UIImpactFeedbackGenerator(style: .rigid)
     @ObservationIgnored private var demo: Demo?
@@ -37,6 +38,13 @@ final class Session: NSObject {
         view.scene.addAnchor(visuals.root)
         Task { await visuals.prepare() }
         haptics.prepare()
+        var info = utsname()
+        uname(&info)
+        log.add("event", CACurrentMediaTime(), [
+            "phone": withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
+            "lidarPhone": ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
+            "occlusionAndDepth": ARWorldTrackingConfiguration.supportsFrameSemantics([.personSegmentationWithDepth, .sceneDepth]),
+        ])
         UIApplication.shared.isIdleTimerDisabled = true
         if ProcessInfo.processInfo.arguments.contains("--demo") || !ARWorldTrackingConfiguration.isSupported {
             demo = Demo(session: self, view: view)
@@ -76,6 +84,7 @@ final class Session: NSObject {
         self.link = link
         hint = "Connecting to your Mac"
         link.onConnected = { [weak self] on in
+            self?.log.add("event", CACurrentMediaTime(), ["link": on])
             guard let self, !on else { return }
             photo = nil
             stage = Stage(floatingAt: inFront())
@@ -117,6 +126,8 @@ final class Session: NSObject {
     func foundScreen(_ transform: simd_float4x4) {
         guard let photo else { return }
         if stage.screen == nil { hint = "Pinch the photo and pull it out" }
+        log.add("screen", CACurrentMediaTime(), ["at": [Double(transform.columns.3.x), Double(transform.columns.3.y), Double(transform.columns.3.z)],
+                                                 "out": [Double(transform.columns.1.x), Double(transform.columns.1.y), Double(transform.columns.1.z)]])
         stage.screen = ScreenPose(transform: transform, size: photo.size)
     }
 
@@ -128,8 +139,19 @@ final class Session: NSObject {
         lag = lag * 0.9 + (now - look.time) * 0.1
         lidarUsed = look.usedLidar
         if look.hand != nil { lastHand = now }
+        var joints: [String: [Double]] = [:]
+        for (j, p) in look.sample?.joints ?? [:] { joints[j.rawValue] = p.position.list + [Double(p.confidence)] }
+        log.add("look", look.time, [
+            "late": now - look.time, "ms": look.readMs, "ratio": look.ratio, "palmPx": look.sample?.palmPixels,
+            "lidar": look.lidar, "palm": look.palmDepth, "usedLidar": look.usedLidar, "hand": look.hand?.world.list,
+            "px": look.hand?.pixel.list, "joints": joints, "place": "\(stage.place)",
+        ])
         if let event = detector.update(ratio: look.ratio, time: look.time) {
-            act(stage.pinch(event, hand: look.hand, view: look.view, time: look.time))
+            let gap = look.hand.flatMap { look.view.apparentGap(pixel: $0.pixel, to: stage.position) }
+            let effect = stage.pinch(event, hand: look.hand, view: look.view, time: look.time)
+            log.add("event", look.time, ["pinch": "\(event)", "effect": effect.map { "\($0)" } ?? "nothing",
+                                         "gap": gap, "hasScreen": stage.screen != nil])
+            act(effect)
         }
         if let hand = look.hand { stage.moveHand(to: hand, time: look.time) }
     }
@@ -185,6 +207,10 @@ final class Session: NSObject {
             if photo == nil { stage = Stage(floatingAt: inFront()) }
         }
         act(stage.step(now: now, dt: min(dt, 0.05)))
+        let camera = view?.session.currentFrame?.camera
+        log.add("draw", now, ["dt": dt, "place": "\(stage.place)", "at": stage.position.list,
+                              "eye": camera.map { SIMD3($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z).list },
+                              "tracking": camera.map { "\($0.trackingState)" }, "heat": ProcessInfo.processInfo.thermalState.rawValue])
         if let camera = view?.cameraTransform.matrix {
             visuals.update(stage: stage, camera: camera, now: now, dt: dt)
         }

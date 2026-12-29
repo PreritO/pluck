@@ -10,6 +10,11 @@ final class Eyes: @unchecked Sendable {
         var hand: HandPoint?
         var view: CameraView
         var usedLidar: Bool
+        /// Raw readings, for the session log.
+        var sample: HandSample?
+        var lidar: Float?
+        var palmDepth: Float?
+        var readMs = 0.0
     }
 
     let queue = DispatchQueue(label: "pluck.eyes", qos: .userInteractive)
@@ -48,12 +53,17 @@ final class Eyes: @unchecked Sendable {
                 wantsPairing = false
                 DispatchQueue.main.async { self.onPairing?(code) }
             }
+            let started = CACurrentMediaTime()
             let sample = try? reader.read(image, time: time)
             var look = Look(time: time, ratio: sample?.pinchRatio, hand: nil, view: view, usedLidar: false)
+            look.sample = sample
+            look.readMs = (CACurrentMediaTime() - started) * 1000
             if let sample, let pixel = sample.pinchPixel, let palm = sample.palmPixels {
                 let guess = view.depth(palmPixels: palm)
                 let lidar = depth.flatMap { Self.nearest(in: $0, at: pixel, imageWidth: CVPixelBufferGetWidth(image)) }
                 let distance = fuseDepth(lidar: lidar, palm: guess)
+                look.lidar = lidar
+                look.palmDepth = guess
                 look.usedLidar = lidar != nil && distance == lidar
                 look.hand = HandPoint(pixel: pixel, world: view.world(pixel: pixel, depth: distance))
             }
