@@ -39,4 +39,10 @@ import simd
         #expect(simd_distance(moved, SIMD2(0.4 * 1920, 0)) < 15)
         #expect(try #require(high.pinchPixel).x < 0.3 * 1920, "fingertips sit above the palm")
     }
+
+    @Test func borderIsUndoneExactly() {
+        #expect(simd_distance(HandReader.removeBorder(SIMD2(0.5, 0.5)), SIMD2(0.5, 0.5)) < 1e-6)
+        // The picture's corner sits a quarter of a picture in, on a canvas one and a half pictures wide.
+        #expect(simd_distance(HandReader.removeBorder(SIMD2(0.25 / 1.5, 1.25 / 1.5)), SIMD2(0, 1)) < 1e-5)
+    }
 }

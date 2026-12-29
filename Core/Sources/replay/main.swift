@@ -68,6 +68,35 @@ func compare(log: URL) throws {
     }
 }
 
+/// `replay --trace <clip.json>`: what was seen at each moment, one line per read.
+func trace(_ json: URL) async throws {
+    let script = try JSONDecoder().decode(ClipScript.self, from: Data(contentsOf: json))
+    let asset = AVURLAsset(url: json.deletingPathExtension().appendingPathExtension("mov"))
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .video)[0], outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange])
+    reader.add(output)
+    reader.startReading()
+    let hands = HandReader()
+    var detector = PinchDetector(), next = 0.0
+    while let b = output.copyNextSampleBuffer() {
+        let t = b.presentationTimeStamp.seconds
+        guard t >= next, let image = b.imageBuffer else { continue }
+        next = t + 1.0 / 32
+        let s = try hands.read(image, time: t)
+        let e = detector.update(ratio: s?.pinchRatio, time: t)
+        func c(_ j: Joint) -> String { s?.joints[j].map { String(format: "%.2f", $0.confidence) } ?? "-" }
+        let asked = script.pinches.contains { t >= $0.start && t < $0.end }
+        print(String(format: "%.2f", t), asked ? "PINCH" : "open ", "ratio", s?.pinchRatio.map { String(format: "%.2f", $0) } ?? "nil",
+              "conf thumb", c(.thumbTip), "index", c(.indexTip), "scale", s?.palmPixels == nil ? "bones" : "palm", detector.isPinching ? "HOLD" : "", e.map { "<\($0)>" } ?? "")
+    }
+}
+
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--trace" {
+    try await trace(URL(fileURLWithPath: CommandLine.arguments[2]))
+    exit(0)
+}
+
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--log" {
     try compare(log: URL(fileURLWithPath: CommandLine.arguments[2]))
     exit(0)

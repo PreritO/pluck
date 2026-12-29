@@ -42,7 +42,7 @@ for name, ps in (("all", near), ("held", held)):
     sw = [(a, b) for a, b in ps if a["usedLidar"] != b["usedLidar"]]
     if sw: line(f"at lidar/palm swaps ({len(sw)})", jumps(sw, depth), 1000, " mm")
     line("sideways, camera pixels", [math.dist(a["px"], b["px"]) for a, b in ps], 1, " px")
-both = [l for l in seen if "lidar" in l]
+both = [l for l in seen if "lidar" in l and "palm" in l]
 if both: line("lidar and hand size disagree by", [abs(l["lidar"] - l["palm"]) for l in both], 1000, " mm")
 if len(screens) > 1:
     line("laptop position step", [math.dist(a["at"], b["at"]) for a, b in zip(screens, screens[1:])], 1000, " mm")
