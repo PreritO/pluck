@@ -68,6 +68,10 @@ public struct Thing: Sendable {
 
     var turn: Float = 0, spot = SIMD3<Float>.zero, facing: Float = 0
     var hold: Float = 0.4, offset = SIMD3<Float>.zero
+    /// While sliding: turns the thumb's direction into the direction of its feet.
+    var toFeet = SIMD2<Float>.zero
+    /// Whether pointing at the laptop now means "send it home". Not when it was standing in front of it.
+    var mayGoHome = true
     var flight: (from: SIMD3<Float>, scale: Float, orientation: simd_quatf, start: Double, length: Double)?
 
     public init(id: UUID, rect: SIMD4<Float>) { self.id = id; self.rect = rect }
@@ -94,7 +98,7 @@ public struct Stage: Sendable {
     }
 
     /// How far the phone has to pull before a thing comes loose.
-    public static let pullLength: Float = 0.07
+    public static let pullLength: Float = 0.045
     /// How big things look while carried.
     static let handSize: Float = 0.19
     static let buildTime: Float = 1.5
@@ -105,6 +109,10 @@ public struct Stage: Sendable {
     private var last: UUID?
     /// 0 to 1 while a gripped thing is being stretched.
     public private(set) var tension: Float = 0
+    /// The furthest in the phone has pushed since the grip, 0 or below. The pull counts from there.
+    private var deepest: Float = 0
+    /// True when the phone is moving toward the laptop, the wrong way.
+    public var pushedIn: Bool { deepest < -0.015 && tension < 0.2 }
 
     public init() {}
 
@@ -128,7 +136,7 @@ public struct Stage: Sendable {
 
     // MARK: Thumb
 
-    public mutating func press(_ ray: Ray, surface: SIMD3<Float>?) -> Effect? {
+    public mutating func press(_ ray: Ray) -> Effect? {
         guard active == nil else { return nil }
         // Things in the room are in front of the laptop's glass, so they win.
         let near = things.values.compactMap { t -> (Thing, Float)? in
@@ -139,10 +147,12 @@ public struct Stage: Sendable {
         }.min { $0.1 < $1.1 }
         if var t = near?.0 {
             t.hold = min(simd_dot(t.center - ray.origin, ray.direction), 0.45)
-            if t.place == .placed, let surface {
-                t.offset = t.spot - surface
+            t.mayGoHome = true
+            if t.place == .placed {
+                t.toFeet = Self.angles(t.spot - ray.origin) - Self.angles(ray.direction)
+                t.mayGoHome = !aimsHome(ray)
                 t.place = .sliding
-            } else { t.place = .held }
+            } else { t.offset = .zero; t.place = .held }
             return take(t, .pickedUp(t.id))
         }
         guard let screen, let uv = screen.hit(ray), var t = item(at: uv) else { return nil }
@@ -150,9 +160,22 @@ public struct Stage: Sendable {
         t.offset = screen.world(t.home) - screen.world(uv)
         t.turn = 0
         t.place = .gripped
+        t.mayGoHome = true
         tension = 0
+        deepest = 0
         return take(t, .gripped(t.id))
     }
+
+    /// The line to look along for a place to stand. When something is dragged by its top, this points at its
+    /// feet, so it neither jumps nor needs any floor behind the thumb.
+    public func aim(_ ray: Ray) -> Ray {
+        guard let t = active.flatMap({ things[$0] }), t.place == .sliding else { return ray }
+        let a = Self.angles(ray.direction) + t.toFeet, pitch = a.y.clamped(-1.5, -0.03)
+        return Ray(origin: ray.origin, direction: SIMD3(sin(a.x) * cos(pitch), sin(pitch), cos(a.x) * cos(pitch)))
+    }
+
+    /// Compass direction and tilt, in radians.
+    private static func angles(_ v: SIMD3<Float>) -> SIMD2<Float> { SIMD2(atan2(v.x, v.z), atan2(v.y, simd_length(SIMD2(v.x, v.z)))) }
 
     private mutating func take(_ t: Thing, _ e: Effect) -> Effect {
         things[t.id] = t
@@ -180,7 +203,7 @@ public struct Stage: Sendable {
             t.place = .flying
             return .letGo(id)
         }
-        if let screen, aims(at: screen, ray, flick: flick) {
+        if let screen, t.mayGoHome || flick, aims(at: screen, ray, flick: flick) {
             let length = Double((simd_distance(t.center, screen.world(t.home)) / 2.2).clamped(0.22, 0.5))
             t.flight = (t.center, t.scale, t.orientation, time, length)
             t.place = .flying
@@ -233,7 +256,7 @@ public struct Stage: Sendable {
 
     // MARK: Every drawn frame
 
-    public mutating func step(ray: Ray?, surface: SIMD3<Float>?, eye: SIMD3<Float>, now: Double, dt: Float) -> [Effect] {
+    public mutating func step(ray: Ray?, surface: SIMD3<Float>?, eye: SIMD3<Float>, floor: Float? = nil, now: Double, dt: Float) -> [Effect] {
         var effects: [Effect] = []
         func ease(_ time: Float) -> Float { 1 - exp(-dt / time) }
         for (id, old) in things {
@@ -245,8 +268,12 @@ public struct Stage: Sendable {
                 rest(&t, on: screen)
             case .gripped:
                 guard let screen, let ray, id == active else { break }
-                let target = ray.at(t.hold) + t.offset
-                tension = (screen.distance(target) / Self.pullLength).clamped(0, 1)
+                var target = ray.at(t.hold) + t.offset
+                // Pushing in first doesn't have to be undone: the pull starts wherever you turn round.
+                let out = screen.distance(target)
+                deepest = min(deepest, out)
+                tension = ((out - deepest) / Self.pullLength).clamped(0, 1)
+                target -= simd_normalize(SIMD3(screen.transform.columns.1.x, screen.transform.columns.1.y, screen.transform.columns.1.z)) * deepest
                 rest(&t, on: screen)
                 // It resists: moves less than the phone, and starts to swell.
                 t.center += (target - t.center) * tension * 0.45
@@ -266,16 +293,32 @@ public struct Stage: Sendable {
                 t.scale += (t.handScale - t.scale) * ease(0.16)
                 t.orientation = simd_slerp(t.orientation, t.upright(face), ease(0.14))
             case .sliding:
-                if let ray, let screen, aims(at: screen, ray, flick: false) {
+                guard let ray, id == active else { break }
+                let home = aimsHome(ray)
+                if !home { t.mayGoHome = true }
+                if home, t.mayGoHome {
                     // Pointing at the laptop: shrink into the hand, ready to go home.
                     t.hold = 0.42
                     t.offset = .zero
                     t.place = .held
                 } else {
-                    if let surface { t.spot += (surface + t.offset - t.spot) * ease(0.05) }
+                    // Nothing measured there: keep sliding at the height it stands on.
+                    let line = aim(ray), down = (t.spot.y - line.origin.y) / line.direction.y
+                    if let spot = surface ?? (down > 0 && down < 7 ? line.at(down) : nil) { t.spot += (spot - t.spot) * ease(0.05) }
                     stand(&t, ease(0.06))
                 }
             case .floating:
+                if let floor, floor < eye.y - 0.1 {
+                    // It was waiting for the phone to see the floor. Land under itself, but not on your toes.
+                    let away = SIMD3(t.center.x - eye.x, 0, t.center.z - eye.z), d = simd_length(away)
+                    let feet = eye + (d > 1e-3 ? away / d : SIMD3(0, 0, -1)) * max(d, 0.5 + t.reach * 0.7)
+                    t.spot = SIMD3(feet.x, floor, feet.z)
+                    t.facing = Self.bearing(from: t.spot, to: eye)
+                    t.built = 0
+                    t.place = .placed
+                    effects.append(.placed(id))
+                    break
+                }
                 t.orientation = simd_slerp(t.orientation, t.upright(face), ease(0.3))
                 t.lift += (1 - t.lift) * ease(0.16)
                 t.scale += (t.handScale - t.scale) * ease(0.16)

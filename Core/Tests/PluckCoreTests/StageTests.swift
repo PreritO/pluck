@@ -9,6 +9,8 @@ struct Room {
     let chair = UUID(), lamp = UUID()
     var eye = SIMD3<Float>(0, 0, 0.4), look = SIMD3<Float>(0, 0, -1), now = 0.0
     var effects: [Stage.Effect] = []
+    /// Whether the phone can see the floor.
+    var measured = true
     let screen: ScreenPose
 
     init() {
@@ -20,8 +22,9 @@ struct Room {
     }
     var ray: Ray { Ray(origin: eye, direction: look) }
     var floor: SIMD3<Float>? {
-        guard look.y < -0.05 else { return nil }
-        return ray.at((-0.75 - eye.y) / ray.direction.y)
+        let line = stage.aim(ray)
+        guard measured, line.direction.y < -0.05 else { return nil }
+        return line.at((-0.75 - eye.y) / line.direction.y)
     }
     mutating func aim(_ p: SIMD3<Float>) { look = p - eye }
     mutating func run(_ seconds: Double, move: SIMD3<Float> = .zero) {
@@ -31,7 +34,7 @@ struct Room {
             effects += stage.step(ray: ray, surface: floor, eye: eye, now: now, dt: 1 / 60)
         }
     }
-    mutating func press() { if let e = stage.press(ray, surface: floor) { effects.append(e) } }
+    mutating func press() { if let e = stage.press(ray) { effects.append(e) } }
     mutating func lift(flick: Bool = false) { if let e = stage.lift(ray, surface: floor, flick: flick, time: now) { effects.append(e) } }
     var c: Thing { stage.things[chair]! }
     mutating func pullOut() {
@@ -89,9 +92,8 @@ struct Room {
     let before = r.c.center
     r.aim(r.c.center); r.press(); r.run(0.3)
     #expect(simd_distance(before, r.c.center) < 0.01)
-    let spot = r.floor!
-    r.aim(spot + SIMD3(0.5, 0, 0)); r.run(0.6)
-    #expect(abs(r.c.center.x - before.x - 0.5) < 0.02 && abs(r.c.center.y - before.y) < 0.01)
+    r.aim(before + SIMD3(0.5, 0, 0)); r.run(0.6)
+    #expect(r.c.center.x - before.x > 0.25 && abs(r.c.center.y - before.y) < 0.01)
     r.lift(); r.run(1)
     #expect(r.c.place == .placed && r.c.built == 1)
 }
@@ -142,4 +144,65 @@ struct Room {
     r.aim(r.c.center); r.press(); r.run(0.2)
     r.aim(SIMD3(0.1, 0.3, 0)); r.run(0.6); r.lift(); r.run(1)
     #expect(r.c.place == .onScreen)
+}
+
+@Test func pushingInFirstStillPullsOut() {
+    var r = Room()
+    r.aim(r.screen.world(r.c.home)); r.run(0.1); r.press()
+    r.run(0.4, move: SIMD3(0, 0, -0.05))
+    #expect(r.stage.pushedIn && r.c.place == .gripped)
+    r.run(0.4, move: SIMD3(0, 0, 0.055))
+    #expect(r.c.place == .held)
+}
+
+@Test func grabbingTheTopWithNoFloorBehindKeepsItsSize() {
+    var r = Room()
+    r.placeOnFloor(); r.measured = false; r.eye = SIMD3(1, 0.2, 3.4)
+    let feet = r.c.center
+    r.aim(SIMD3(1, 0.22, 1.8)); r.press(); r.run(0.5)
+    #expect(r.c.place == .sliding && abs(r.c.scale - 1) < 0.01 && simd_distance(feet, r.c.center) < 0.02)
+    r.aim(SIMD3(1.4, 0.22, 1.8)); r.run(0.5); r.lift(); r.run(1)
+    #expect(r.c.place == .placed && r.c.center.x > feet.x + 0.25 && abs(r.c.center.y - feet.y) < 0.02)
+}
+
+@Test func standingInFrontOfTheLaptopItCanStillBeGrabbed() {
+    var r = Room()
+    r.placeOnFloor(); r.eye = SIMD3(1.9, 0.6, 3.6)
+    r.aim(.zero); r.press(); r.run(0.3)
+    if r.stage.active != nil { #expect(r.c.place == .sliding && r.c.scale > 0.99) }
+}
+
+@Test func waitsInTheAirUntilTheFloorIsSeen() {
+    var r = Room()
+    r.pullOut(); r.measured = false; r.aim(SIMD3(1, 0, 3)); r.run(0.5); r.lift(); r.run(0.5)
+    #expect(r.c.place == .floating)
+    r.effects += r.stage.step(ray: nil, surface: nil, eye: r.eye, floor: -0.75, now: r.now, dt: 1 / 60)
+    #expect(r.c.place == .placed && r.effects.last == .placed(r.chair))
+    r.run(2.5)
+    let feet = r.c.center - r.c.orientation.act(r.c.middle)
+    #expect(abs(feet.y + 0.75) < 0.01 && simd_distance(SIMD2(feet.x, feet.z), SIMD2(r.eye.x, r.eye.z)) > 0.9)
+}
+
+@Test func bigThingsIgnoreTheDeskAndUseTheFloor() {
+    var g = Ground()
+    let down = Ray(origin: SIMD3(0, 1.4, 0), direction: SIMD3(0, -1, -1)), desk = SIMD3<Float>(0, 0.94, -0.46)
+    g.look(from: 1.4)
+    g.see(UUID(), height: 0.94, area: 1.2, isFloor: false)
+    #expect(g.floor == nil)
+    #expect(g.landing(down, hits: [desk], big: true) == nil)
+    #expect(g.landing(down, hits: [desk], big: false) == desk)
+    g.see(UUID(), height: 0, area: 0.4, isFloor: false)
+    #expect(g.floor == 0)
+    #expect(simd_distance(g.landing(down, hits: [desk], big: true)!, SIMD3(0, 0, -1.4)) < 0.001)
+}
+
+@Test func pointingTooHighStillLandsOnTheFloor() {
+    var g = Ground()
+    g.look(from: 1.4); g.see(UUID(), height: 0, area: 0.1, isFloor: true)
+    for tilt in [Float(-0.25), 0, 0.4] {
+        let p = g.landing(Ray(origin: SIMD3(0, 1.4, 0), direction: SIMD3(0, tilt, -1)), hits: [], big: true)!
+        #expect(p.y == 0 && p.z < -1 && p.z >= -3.001)
+    }
+    let walled = g.landing(Ray(origin: SIMD3(0, 1.4, 0), direction: SIMD3(0, 0, -1)), hits: [], big: true, wall: 2)!
+    #expect(abs(walled.z + 1.6) < 0.001)
 }

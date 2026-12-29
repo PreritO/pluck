@@ -22,6 +22,10 @@ final class Session: NSObject {
     @ObservationIgnored private var link: PeerLink?
     @ObservationIgnored private var board: (id: UUID, size: SIMD2<Float>)?
     @ObservationIgnored private var names: [UUID: String] = [:]
+    /// Where to draw the "pull towards you" arrows, when someone is holding on but not pulling.
+    var pullCue: CGPoint?
+    @ObservationIgnored private var ground = Ground()
+    @ObservationIgnored private var gripStart = 0.0
     @ObservationIgnored private var thumb: CGPoint?
     @ObservationIgnored private var raise: CGFloat = 0
     @ObservationIgnored private var lastPull: Float = -1
@@ -152,19 +156,19 @@ final class Session: NSObject {
         return Ray(origin: r.origin, direction: r.direction)
     }
 
-    /// The floor or table under the thumb. Big things skip tables and go to the lowest surface.
+    /// Where the held thing would land. Big things skip tables and go to the floor.
     private func surface(for id: UUID?) -> SIMD3<Float>? {
-        guard let ray, let view else { return nil }
+        guard let thumbRay = ray, let view else { return nil }
+        let ray = stage.aim(thumbRay)
         if let demo { return demo.floor(under: ray) }
-        let point = CGPoint(x: thumb!.x, y: thumb!.y - raise)
-        let known = view.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal)
+        func hits(_ target: ARRaycastQuery.Target, _ side: ARRaycastQuery.TargetAlignment) -> [SIMD3<Float>] {
+            view.session.raycast(ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: target, alignment: side))
+                .map { SIMD3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z) }
+        }
         let big = id.flatMap { stage.things[$0] }.map { $0.reach > 0.45 } ?? false
-        func at(_ r: ARRaycastResult) -> SIMD3<Float> { SIMD3(r.worldTransform.columns.3.x, r.worldTransform.columns.3.y, r.worldTransform.columns.3.z) }
-        let spots = known.map(at).filter { $0.y < ray.origin.y - 0.1 && simd_distance($0, ray.origin) < 7 }
-        if let s = big ? spots.min(by: { $0.y < $1.y }) : spots.first { return s }
-        guard let guess = view.raycast(from: point, allowing: .estimatedPlane, alignment: .horizontal).first.map(at),
-              guess.y < ray.origin.y - (big ? 0.6 : 0.1), simd_distance(guess, ray.origin) < 7 else { return nil }
-        return guess
+        let known = hits(.existingPlaneGeometry, .horizontal)
+        let wall = hits(.estimatedPlane, .vertical).first.map { simd_length(SIMD2($0.x - ray.origin.x, $0.z - ray.origin.z)) }
+        return ground.landing(ray, hits: known + hits(.estimatedPlane, .horizontal), big: big, wall: wall)
     }
 
     func press(_ p: CGPoint) {
@@ -173,7 +177,7 @@ final class Session: NSObject {
         thump.prepare()
         tap.prepare()
         guard let ray else { return }
-        let effect = stage.press(ray, surface: surface(for: nil))
+        let effect = stage.press(ray)
         if effect == nil {
             log.add("event", CACurrentMediaTime(), ["missed": stage.screen?.hit(ray).map(\.list) as Any?, "hasScreen": stage.screen != nil])
         }
@@ -205,6 +209,7 @@ final class Session: NSObject {
         log.add("event", CACurrentMediaTime(), ["effect": "\(effect)", "hasScreen": stage.screen != nil])
         switch effect {
         case .gripped:
+            gripStart = CACurrentMediaTime()
             thump.impactOccurred(intensity: 0.6)
             hint = "Keep holding and pull your phone back"
         case .letGo(let id):
@@ -224,7 +229,9 @@ final class Session: NSObject {
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
                 hint = nil
             }
-        case .dropped: tap.impactOccurred()
+        case .dropped(let id):
+            tap.impactOccurred()
+            if stage.things[id]?.place == .floating { hint = "Point your phone at the floor for a moment" }
         case .threw(let id, let after):
             link?.send(.incoming(item: id, after: after))
             tap.impactOccurred()
@@ -244,7 +251,16 @@ final class Session: NSObject {
         // Once it's out, carry it just above the thumb so you can see it.
         raise += ((active?.place == .held ? 95 : 0) - raise) * CGFloat(1 - exp(-dt / 0.15))
         let spot = active.map { $0.place == .held || $0.place == .sliding } == true ? surface(for: active?.id) : nil
-        for e in stage.step(ray: ray, surface: spot, eye: eye, now: now, dt: min(dt, 0.05)) { act(e) }
+        for e in stage.step(ray: ray, surface: spot, eye: eye, floor: demo == nil ? ground.floor : nil, now: now, dt: min(dt, 0.05)) { act(e) }
+        ground.look(from: eye.y)
+        let gripped = stage.active.flatMap { stage.things[$0] }?.place == .gripped
+        let stuck = gripped && now - gripStart > 0.45 && stage.tension < 0.35
+        let cue = stuck ? thumb : nil
+        if cue != pullCue { pullCue = cue }
+        if gripped {
+            let ask = stage.pushedIn ? "Other way: pull your phone towards you" : "Keep holding and pull your phone back"
+            if hint != ask { hint = ask }
+        }
         if let id = stage.active, stage.things[id]?.place == .gripped, abs(stage.tension - lastPull) > 0.02 {
             // Stretching clicks like a ratchet.
             if Int(stage.tension * 6) != Int(lastPull * 6) { tap.impactOccurred(intensity: 0.4 + 0.5 * CGFloat(stage.tension)) }
@@ -274,7 +290,7 @@ final class Session: NSObject {
         visuals.update(stage, target: target, now: now, dt: dt)
         if active != nil || showStats {
             log.add("draw", now, ["dt": dt, "eye": eye.list, "place": active.map { "\($0.place)" }, "at": active?.center.list, "scale": active?.scale,
-                                  "pull": stage.tension, "spot": spot?.list, "heat": ProcessInfo.processInfo.thermalState.rawValue])
+                                  "pull": stage.tension, "spot": spot?.list, "floor": ground.floor, "aim": ray?.direction.list, "heat": ProcessInfo.processInfo.thermalState.rawValue])
         }
         if showStats {
             stats = String(format: "%.0f fps  screen %@  %@", 1 / max(dt, 0.001), stage.screen == nil ? "not found" : "found", active.map { "\($0.place)" } ?? "")
@@ -286,8 +302,17 @@ extension Session: ARSessionDelegate {
     nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) { eyes.look(at: frame) }
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { track(anchors) }
     nonisolated func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { track(anchors) }
+    nonisolated func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        let gone = anchors.compactMap { ($0 as? ARPlaneAnchor)?.identifier }
+        DispatchQueue.main.async { for id in gone { self.ground.forget(id) } }
+    }
 
     private nonisolated func track(_ anchors: [ARAnchor]) {
+        for case let p as ARPlaneAnchor in anchors where p.alignment == .horizontal {
+            let id = p.identifier, height = (p.transform * SIMD4(p.center, 1)).y, area = p.planeExtent.width * p.planeExtent.height
+            let isFloor = p.classification == .floor
+            DispatchQueue.main.async { self.ground.see(id, height: height, area: area, isFloor: isFloor) }
+        }
         for case let a as ARImageAnchor in anchors where a.isTracked {
             let transform = a.transform, name = a.referenceImage.name
             DispatchQueue.main.async {

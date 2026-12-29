@@ -19,6 +19,9 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             StageView(model: model).ignoresSafeArea()
+            if let p = model.pullCue, !model.filming {
+                PullCue().position(x: p.x, y: max(p.y - 150, 130)).ignoresSafeArea().allowsHitTesting(false)
+            }
             VStack {
                 if model.showStats {
                     Text(model.stats).font(.caption.monospaced()).padding(8)
@@ -60,5 +63,23 @@ struct RoundIcon: View {
     var body: some View {
         Image(systemName: name).font(.title2.weight(.semibold)).foregroundStyle(.white)
             .frame(width: 60, height: 60).background(.black.opacity(0.35), in: .circle).contentShape(.circle)
+    }
+}
+
+/// Arrows running down the glass, toward the person holding the phone.
+struct PullCue: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    var body: some View {
+        TimelineView(.animation(paused: still)) { time in
+            let beat = time.date.timeIntervalSinceReferenceDate * 1.6
+            VStack(spacing: -6) {
+                ForEach(0..<3) { i in
+                    Image(systemName: "chevron.down").font(.system(size: 40, weight: .heavy))
+                        .opacity(still ? 1 : 0.25 + 0.75 * max(0, cos((beat - Double(i) * 0.22) * 2 * .pi)))
+                }
+            }
+            .foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 6)
+        }
+        .accessibilityHidden(true)
     }
 }
