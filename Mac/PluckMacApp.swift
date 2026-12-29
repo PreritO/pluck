@@ -44,7 +44,11 @@ struct BoardView: View {
             if model.showCode { PairingCard(model: model) }
         }
         .ignoresSafeArea()
-        .background(WindowFinder { model.window = $0 })
+        .background(WindowFinder { window in
+            model.window = window
+            // A bigger page is easier for the phone to find.
+            if let window, let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
+        })
         .onDrop(of: [.image, .fileURL, .url], isTargeted: $dropping) { model.drop($0) }
         .alert("Pluck", isPresented: .init(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {} message: {
             Text(model.problem ?? "")
@@ -72,8 +76,8 @@ struct CardOverlay: View {
                     let s = max(0, Int(t.date.timeIntervalSince(began)))
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(card.model == nil ? "Claude is building this in 3D" : "Ready. Claude is adding detail").fixedSize()
-                        Text(String(format: "%d:%02d", s / 60, s % 60)).monospacedDigit().opacity(0.6)
+                        Text(card.model == nil ? "Building in 3D" : "Ready, adding detail").lineLimit(1)
+                        Text(String(format: "%d:%02d", s / 60, s % 60)).monospacedDigit().fixedSize().opacity(0.6)
                     }
                     .modifier(Pill())
                 }

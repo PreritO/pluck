@@ -17,7 +17,7 @@ struct PageSurface: NSViewRepresentable {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--frames"), args.count > i + 1 {
             let painter = context.coordinator
-            Task { while model.page == nil { try? await Task.sleep(for: .milliseconds(100)) }; painter.saveFrames(to: URL(fileURLWithPath: args[i + 1])); exit(0) }
+            Task { while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }; painter.saveFrames(to: URL(fileURLWithPath: args[i + 1])); exit(0) }
         }
         #endif
         return v

@@ -62,7 +62,7 @@ struct Page {
                 let row = CGRect(x: f.minX, y: f.maxY + u * 0.7, width: f.width, height: label)
                 write(card.name, .systemFont(ofSize: u * 1.7, weight: .bold), ink, in: CGRect(x: row.minX, y: row.minY, width: row.width * 0.62, height: u * 2.3))
                 if let s = card.size {
-                    let t = String(format: "%.2f × %.2f m", s.x, s.y), font = NSFont.systemFont(ofSize: u * 1.5, weight: .medium)
+                    let t = String(format: "%.2f × %.2f m", max(s.x, s.z), s.y), font = NSFont.systemFont(ofSize: u * 1.5, weight: .medium)
                     let tw = (t as NSString).size(withAttributes: [.font: font]).width
                     write(t, font, ink.withAlphaComponent(0.6), in: CGRect(x: row.maxX - tw, y: row.minY + u * 0.2, width: tw + 4, height: u * 2.3))
                 }

@@ -4,7 +4,7 @@ import UIKit
 
 /// Plays the whole trick with a scripted camera and thumb where there is no real camera (the simulator).
 /// Checks the look, the rules and the Mac link. Says nothing about finding a real screen.
-/// Launch with `--demo --pair <code>`. Add `--still <seconds>` to freeze the script at one moment.
+/// Launch with `--demo --pair <code>`.
 @MainActor
 final class Demo {
     private unowned let session: Session

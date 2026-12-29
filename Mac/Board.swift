@@ -44,6 +44,8 @@ final class Board {
     static let most = 6
     private(set) var cards: [Card] = []
     private(set) var page: Page?
+    /// True once the saved and built-in cards are on the page.
+    private(set) var loaded = false
     var connected = false
     var showCode = true
     var problem: String?
@@ -166,6 +168,7 @@ final class Board {
             cards.append(c)
         }
         layOut()
+        loaded = true
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--add"), args.count > i + 1 { open(URL(fileURLWithPath: args[i + 1])) }

@@ -30,8 +30,10 @@ struct Cutout: @unchecked Sendable {
                   let plain = canvas({ $0.setFillColor(CGColor(gray: 0.16, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: s, height: s)) }) else { return nil }
             return Cutout(object: whole, empty: plain)
         }
-        let k = s * 0.76 / max(box.width, box.height)
-        let place = CGRect(x: s / 2 - box.midX * k, y: s / 2 - box.midY * k, width: w * k, height: h * k)
+        // Cropped tight, the photo itself fills the card. Otherwise leave air around the object.
+        let tight = box.width > w * 0.9 && box.height > h * 0.9
+        let k = tight ? s / min(w, h) : s * 0.76 / max(box.width, box.height), middle = tight ? CGPoint(x: w / 2, y: h / 2) : CGPoint(x: box.midX, y: box.midY)
+        let place = CGRect(x: s / 2 - middle.x * k, y: s / 2 - middle.y * k, width: w * k, height: h * k)
         guard let object = canvas({ $0.draw(cut, in: place) }),
               // The background with an object-shaped hole, slightly enlarged so no edge of it is left.
               let holed = canvas({ c in
