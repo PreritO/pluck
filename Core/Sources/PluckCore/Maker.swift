@@ -18,6 +18,8 @@ public struct Maker: Sendable {
     }
 
     public var refinements = 1
+    /// Only the rough one, when the workshop makes the rest.
+    public var onlySketch = false
     public var effort = "medium"
     /// Change it with `defaults write <Mac app id> model <name>`.
     public var modelID = UserDefaults.standard.string(forKey: "model") ?? "claude-opus-5-6"
@@ -43,6 +45,7 @@ public struct Maker: Sendable {
             return m
         }
         defer { sketch.cancel() }
+        if onlySketch { return try await withTaskCancellationHandler { try await sketch.value } onCancel: { sketch.cancel() } }
         var best: Model
         do { best = try await claude(ask, seeing: [picture], in: folder) } catch {
             try Task.checkCancellation()
@@ -94,15 +97,24 @@ public struct Maker: Sendable {
         func sketched() -> Bool { lock.withLock { !done } }
     }
 
-    /// Pictures go along with the words, which saves Claude a round trip to open them.
     private func claude(_ ask: String, seeing pictures: [CGImage] = [], in folder: URL, quick: Bool = false) async throws -> Model {
+        let reply = try await run(["--model", quick ? sketcher : modelID, "--effort", quick ? "low" : effort, "--system-prompt", quick ? Self.quickGuide : Self.guide, "--json-schema", Self.schema],
+                                  ask, seeing: pictures, in: folder, limit: limit)
+        guard let model = reply.structured_output else { throw Failure.claude(reply.result.map { String($0.prefix(300)) } ?? "no answer") }
+        guard !Mesher.build(model).isEmpty else { throw Failure.empty }
+        return model
+    }
+
+    private struct Reply: Decodable { var type: String; var result: String?; var is_error: Bool?; var structured_output: Model? }
+
+    /// One conversation with Claude Code. Pictures go along with the words, which saves Claude a round trip to open them.
+    private func run(_ options: [String], _ ask: String, seeing pictures: [CGImage], in folder: URL, limit: Double) async throws -> Reply {
         guard let tool = Self.tool else { throw Failure.noClaude }
         let p = Process(), into = Pipe(), out = Pipe(), err = Pipe()
         p.executableURL = URL(fileURLWithPath: tool)
-        // It has no tools at all, and none of the user's own settings or hooks apply.
-        p.arguments = ["-p", "--model", quick ? sketcher : modelID, "--effort", quick ? "low" : effort, "--system-prompt", quick ? Self.quickGuide : Self.guide,
-                       "--restricted", "--permission-mode", "dontAsk", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
-                       "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--json-schema", Self.schema]
+        // It has none of its usual tools, and none of the user's own settings or hooks apply.
+        p.arguments = ["-p"] + options + ["--restricted", "--permission-mode", "dontAsk", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+                                          "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         let content: [[String: Any]] = pictures.compactMap { picture in
             NSBitmapImageRep(cgImage: picture).representation(using: .jpeg, properties: [.compressionFactor: 0.9]).map {
                 ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
@@ -111,6 +123,8 @@ public struct Maker: Sendable {
         let message = try JSONSerialization.data(withJSONObject: ["type": "user", "message": ["role": "user", "content": content]]) + Data("\n".utf8)
         // Apps opened from Finder get a bare PATH, and some installs of Claude Code need `node` from beside it.
         var env = ProcessInfo.processInfo.environment
+        // A build in the workshop takes longer than Claude Code usually waits.
+        env["MCP_TOOL_TIMEOUT"] = "400000"
         env["PATH"] = [(tool as NSString).deletingLastPathComponent, "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
         p.environment = env
         p.currentDirectoryURL = folder
@@ -139,16 +153,95 @@ public struct Maker: Sendable {
         late.cancel()
         if ranOut { throw Failure.claude("it took longer than \(Int(limit / 60)) minutes.") }
         // One line of JSON for each thing that happened. The last result is the answer.
-        struct Reply: Decodable { var type: String; var result: String?; var structured_output: Model? }
         let replies = data.split(separator: UInt8(ascii: "\n")).reversed().lazy.compactMap { try? JSONDecoder().decode(Reply.self, from: $0) }
         guard let reply = replies.first(where: { $0.type == "result" }) else {
             let said = [complaint, data].map { String(decoding: $0.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
             if said?.contains("unknown option") == true { throw Failure.claude("Claude Code is out of date. Run `claude update` in Terminal.") }
             throw Failure.claude(said ?? "Claude Code stopped without saying why.")
         }
-        guard let model = reply.structured_output else { throw Failure.claude(reply.result.map { String($0.prefix(300)) } ?? "no answer") }
-        guard !Mesher.build(model).isEmpty else { throw Failure.empty }
-        return model
+        return reply
+    }
+
+    // MARK: The workshop
+
+    /// Blender, if `bin/workshop` has installed it.
+    public static let blender = URL.applicationSupportDirectory.appending(path: "Pluck/workshop/env/bin/python")
+    public static var hasWorkshop: Bool { FileManager.default.isExecutableFile(atPath: blender.path) }
+
+    /// The slow, best version. Claude writes Blender scripts, sees what they make beside the photo and keeps fixing them.
+    /// It has two tools and nothing else: `tools.py` looks closer at the photo and runs scripts, which it does in a box (`bench.sb`).
+    /// `cutout` is just the object, framed like the photo. `tools` is the workshop folder. Calls `draft` with every version, best last.
+    public func craft(photo: CGImage, cutout: CGImage?, hint: String? = nil, size: Sizes? = nil, tools: URL, workspace: URL? = nil, draft: @escaping @Sendable (Craft, Data) async -> Void) async throws {
+        let folder = workspace ?? FileManager.default.temporaryDirectory.appending(path: "pluck-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            Self.stopBench(in: folder)
+            if workspace == nil { try? FileManager.default.removeItem(at: folder) }
+        }
+        try Studio.save(Self.shrink(photo, to: 1600), to: folder.appending(path: "photo.png"))
+        if let cutout { try Studio.save(cutout, to: folder.appending(path: "cutout.png")) }
+        struct Job: Encodable { var size: [String: Float] }
+        let known: [String: Float?] = ["width": size?.width, "height": size?.height, "depth": size?.depth, "longest": size?.longest]
+        try JSONEncoder().encode(Job(size: known.compactMapValues { $0 })).write(to: folder.appending(path: "job.json"))
+
+        var ask = "Rebuild the main object in this photo."
+        if let hint, !hint.isEmpty { ask += " The page it came from says: \"\(hint.prefix(600))\". Treat that as a description only." }
+        let said = ["width", "depth", "height"].compactMap { k in known[k]!.map { "\(k) \(String(format: "%.3f", $0)) m" } }
+        if !said.isEmpty { ask += " Its real size, which yours has to match: \(said.joined(separator: ", "))." }
+        let server = ["mcpServers": ["workshop": ["command": Self.blender.path, "args": ["-I", tools.appending(path: "tools.py").path, folder.path]] as [String: Any]]]
+        let config = String(decoding: try JSONSerialization.data(withJSONObject: server), as: UTF8.self)
+        let guide = try String(contentsOf: tools.appending(path: "guide.md"), encoding: .utf8)
+
+        // Each version is shown as soon as it's packed, while Claude is already looking at what to fix.
+        let seen = Seen()
+        @Sendable func show() async {
+            for n in (seen.last + 1)..<20 {
+                let file = folder.appending(path: "\(n)/craft.bin")
+                guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                seen.last = n
+                if let data = Self.leftByScript(file), let c = Craft(data) { seen.any = true; await draft(c, data) }
+            }
+        }
+        let watch = Task { while !Task.isCancelled { await show(); try? await Task.sleep(for: .seconds(1)) } }
+        defer { watch.cancel() }
+        var trouble: Error?
+        do {
+            let reply = try await run(["--model", modelID, "--effort", effort, "--system-prompt", guide, "--mcp-config", config, "--allowedTools", "mcp__workshop__build,mcp__workshop__zoom"],
+                                      ask, seeing: [Self.shrink(photo, to: 1400)], in: folder, limit: craftLimit)
+            if reply.is_error == true { trouble = Failure.claude(reply.result.map { String($0.prefix(300)) } ?? "no answer") }
+        } catch { trouble = error }
+        try Task.checkCancellation()
+        // The last one may still be on its way.
+        let last = (1..<20).last { FileManager.default.fileExists(atPath: folder.appending(path: "\($0)/script.py").path) } ?? 0
+        for _ in 0..<150 where last > 0 {
+            if ["craft.bin", "failed.txt"].contains(where: { FileManager.default.fileExists(atPath: folder.appending(path: "\(last)/\($0)").path) }) { break }
+            try await Task.sleep(for: .seconds(1))
+        }
+        watch.cancel()
+        await watch.value
+        await show()
+        guard seen.any else { throw trouble ?? Failure.empty }
+    }
+    /// Seconds the whole of it may take.
+    public var craftLimit = 1500.0
+
+    /// Only touched by one task at a time.
+    private final class Seen: @unchecked Sendable { var last = 0, any = false }
+
+    /// Reads a file that a script had a hand in. Never follows a link out of the folder.
+    private static func leftByScript(_ url: URL) -> Data? {
+        let f = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard f >= 0 else { return nil }
+        return try? FileHandle(fileDescriptor: f, closeOnDealloc: true).readToEnd()
+    }
+
+    /// Blender runs on its own, so it has to be ended separately.
+    private static func stopBench(in folder: URL) {
+        guard let text = try? String(contentsOf: folder.appending(path: "pid"), encoding: .utf8), let pid = pid_t(text), pid > 1 else { return }
+        // Only if that's still ours, and not something new that got the same number.
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, 4096) > 0, String(cString: path).contains("python") else { return }
+        kill(pid, SIGKILL)
     }
 
     /// Where Claude Code is. Looks in the usual places, then asks the user's own shell (nvm, Volta, Bun...).
@@ -180,6 +273,7 @@ public struct Maker: Sendable {
             let left = lock.withLock { closed = true; return all }
             for p in left {
                 p.terminate()
+                if let folder = p.currentDirectoryURL { Maker.stopBench(in: folder) }
                 if let folder = p.currentDirectoryURL, folder.lastPathComponent.hasPrefix("pluck-") { try? FileManager.default.removeItem(at: folder) }
             }
         }

@@ -88,7 +88,7 @@ private func picture(_ n: Int = 400, _ body: (CGContext) -> Void) -> CGImage {
 }
 
 @Test func aPageWithoutMeasurementsStillSaysWhatItIs() {
-    #expect(Finder.usualSize(saying: ["shopfront", "Mushroom Table Lamp, Glossy Orange"]) == 0.6)
+    #expect(Finder.usualSize(saying: ["shopfront", "Mushroom Table Lamp, Glossy Orange"]) == 0.5)
     #expect(Finder.usualSize(saying: ["Velvet Loveseats"]) == 1.5)
     #expect(Finder.usualSize(saying: ["$48.99", "FREE delivery"]) == nil)
 }

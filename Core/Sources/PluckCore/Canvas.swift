@@ -1,3 +1,5 @@
+import Foundation
+import ImageIO
 import CoreGraphics
 
 /// Drawing that the phone and the Mac share.
@@ -8,6 +10,16 @@ public enum Canvas {
         c.interpolationQuality = .high
         body(c)
         return c.makeImage()
+    }
+
+    public static func halved(_ i: CGImage) -> CGImage { draw(i.width / 2, i.height / 2) { $0.draw(i, in: CGRect(x: 0, y: 0, width: i.width / 2, height: i.height / 2)) } ?? i }
+
+    /// Reads a JPEG that came over the network. Anything else, or anything enormous, is turned away.
+    public static func jpeg(_ data: Data, most: Int = 4096) -> CGImage? {
+        guard data.starts(with: [0xff, 0xd8]), let s = CGImageSourceCreateWithData(Data(data) as CFData, nil), CGImageSourceGetType(s) as String? == "public.jpeg",
+              let p = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any], let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
+              (1...most).contains(w), (1...most).contains(h) else { return nil }
+        return CGImageSourceCreateImageAtIndex(s, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     /// Fills see-through parts by spreading in the colours around them.

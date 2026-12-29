@@ -1,0 +1,12 @@
+#!/bin/zsh
+# Installs Blender (as a Python package), which Claude uses to build detailed models. Optional.
+# Downloads about 300 MB into ~/Library/Application Support/Pluck/workshop. Delete that folder to undo it.
+# Blender is by the Blender Foundation, under the GPL: https://www.blender.org. Pluck runs it as a separate program.
+set -eu
+here=${0:A:h}/..
+command -v uv > /dev/null || { echo "Pluck needs uv for this. Install it with: brew install uv"; exit 1; }
+home="$HOME/Library/Application Support/Pluck/workshop"
+mkdir -p "$home"
+[[ -x "$home/env/bin/python" ]] || uv venv -q --python-preference only-managed -p 3.13 "$home/env"
+uv pip install -q --require-hashes -p "$home/env/bin/python" --only-binary :all: -r "$here/workshop/requirements.txt"
+"$home/env/bin/python" -I -c "import bpy; print('Blender', bpy.app.version_string, 'is ready. Quit Pluck on your Mac and open it again.')"

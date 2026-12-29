@@ -23,12 +23,14 @@ public enum LinkMessage: Codable, Sendable, Equatable {
     case reach(item: UUID, at: [Float])
     /// Mac to phone: this is. Or, with no item, nothing that stands out.
     case found(item: UUID, Item?)
-    /// Mac to phone: how big an item's cutout really is, side to side in metres, when the page says.
-    case sized(item: UUID, side: Float)
+    /// Mac to phone: how big an item's cutout really is, side to side in metres. `sure` when the page says so.
+    case sized(item: UUID, side: Float, sure: Bool)
     /// Mac to phone: a rough solid made in a second, to look at until Claude's is ready. See `Shape`.
     case shape(item: UUID, Data)
     /// Mac to phone: the solid version of an item. Sent again if Claude improves it.
     case model(item: UUID, model: Model)
+    /// Mac to phone: the best version, made in the workshop. Sent again as it gets better. See `Craft`.
+    case craft(item: UUID, Data)
     /// Phone to Mac. `pull` is 0 to 1 while a thumb holds the item, negative once let go.
     case grip(item: UUID, pull: Float)
     case plucked(item: UUID)

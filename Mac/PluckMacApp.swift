@@ -132,14 +132,14 @@ struct CardOverlay: View {
                     let s = max(0, Int(t.date.timeIntervalSince(began)))
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(card.model == nil ? "Building in 3D" : "Ready, adding detail").lineLimit(1)
+                        Text(card.model == nil && card.craft == nil ? "Building in 3D" : "Ready, adding detail").lineLimit(1)
                         Text(String(format: "%d:%02d", s / 60, s % 60)).monospacedDigit().fixedSize().opacity(0.6)
                     }
                     .modifier(Pill())
                 }
             } else if card.waiting {
                 Text("Next in line").modifier(Pill())
-            } else if card.model == nil {
+            } else if card.model == nil && card.craft == nil {
                 Button("Build in 3D") { model.build(card) }.modifier(Pill())
             }
         }

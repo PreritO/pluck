@@ -36,7 +36,7 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: "15.0"
-    sources: [Mac, { path: fast3d/serve.py, buildPhase: resources }]
+    sources: [Mac, { path: fast3d/serve.py, buildPhase: resources }, { path: workshop, type: folder, buildPhase: resources }]
     dependencies: [{ package: PluckCore }]
     settings:
       base:

@@ -13,8 +13,8 @@ it's a picture again.
 - **Just the phone.** Point it at any screen, on any computer: a shop, a photo, a video. The phone cuts out what's under
   your thumb, reads the size off the page if there is one, and puffs it up into 3D as you pull.
 - **With the Mac app, the real thing.** Claude rebuilds what you pulled out as a proper 3D object, all the way round. A
-  rough one takes its place after about 12 seconds for a lamp and 30 for a scooter, a careful one after half a minute to
-  two minutes.
+  rough one takes its place after 12 to 30 seconds. With Blender installed, a detailed one follows after one to three
+  minutes: real wood grain, drawers, hinges and a finished back.
 - **The furniture page.** 36 pieces come built in, from sofas to a scooter. Swipe across the screen for more.
 - **Your photos.** Drop one on the page and Claude builds that too.
 
@@ -34,6 +34,8 @@ ID (a free one works).
 5. For the Mac app, run `bin/mac` and point the phone at the code it shows.
 6. Optional: `bin/fast3d` gives things from your Mac's screen a proper 3D shape about a second after you grab them,
    while Claude works. It needs `brew install uv` and downloads about 2 GB.
+7. Optional, and worth it: `bin/workshop` installs Blender (about 300 MB, also with `uv`) for Claude to build in. Without it
+   you get simpler models.
 
 Good light helps, and so does a floor with some texture. With a free Apple ID the app stops opening after 7
 days; run `bin/phone` again.
@@ -55,19 +57,22 @@ Needed for photos and for things from other apps, not for the furniture page. It
 - **The picture is sent to Anthropic, and each one uses your own Claude plan.** Pluck asks before the first one.
 - From another app, only the object you pulled out is sent, with a little of what's around it and any lines on the page
   that give a size. Not the rest of your screen.
-- A rough version comes first (Claude Sonnet, about 15 parts), then a careful one (Claude Opus), then one correction.
-  Simple things are done in about a minute and a half, detailed ones in a few minutes, one thing at a time.
+- A rough version comes first (Claude Sonnet, about 15 parts). Then Claude Opus builds the detailed one in Blender, looks at
+  it beside the photo and fixes what's off, up to six times. The lamp, TV stand and coffee table we tried took 2.5 to 4.5
+  minutes in all, one thing at a time. That uses a good deal more of your plan than the rough one.
+- Without Blender, Claude Opus builds a simpler one from basic shapes instead, then corrects it once.
 - One clear, solid object works best: furniture, lamps, gadgets. Plants, people and fabric come out toy-like.
-- Sizes are Claude's estimate unless the page gives one, so the page says "about". Measure before you buy a sofa.
+- The size on the page is used when there is one, from the product's details or its title ("70.9 inch TV stand"). Otherwise
+  it's an estimate, so the page says "about". Measure before you buy a sofa.
 
 To use another model for the careful version: `defaults write com.<you>.pluck.mac model claude-sonnet-5-6`
 
 ## How it works
 
 ```
-photo ──> Claude ──> parts, in metres ──> Mac page ──encrypted Wi-Fi──> iPhone (ARKit)
-             ^             │
-             └── compares ─┘
+photo ──> Claude ──> Blender, locked in ──> Mac page ──encrypted Wi-Fi──> iPhone (ARKit)
+             ^              │
+             └── compares ──┘
 ```
 
 - **With only the phone.** Apple's Vision cuts the object out of the camera picture, on the phone. The cut-out is blown up
@@ -78,10 +83,16 @@ photo ──> Claude ──> parts, in metres ──> Mac page ──encrypted W
 - **Finding what's under your thumb.** The phone tells the Mac where you're pointing. The Mac cuts out the object there
   with Apple's Vision, on the Mac itself, and reads any dimensions in that window.
 - **A shape in a second.** With `bin/fast3d`, the Mac runs [TripoSR](https://github.com/VAST-AI-Research/TripoSR) (MIT) on
-  the cut-out, stands the shape on its feet, lines it up with the picture and wears the picture as its skin. It took 1.1
-  seconds on an M5 Pro and nothing leaves the Mac. Shiny things can get dents, and thin ones come out thick.
-- **Building from a photo.** Claude returns about 15 to 70 simple parts with real sizes, as data, never code. The
-  Mac draws them beside the photo and asks Claude what looks wrong, then uses the corrected version.
+  the cut-out, stands the shape level on its feet and lines it up with the picture. The front wears the picture. The sides
+  the camera couldn't see get clean patches of the same materials. It takes 1.5 to 2.5 seconds on an M5 Pro and nothing leaves
+  the Mac. Shiny things can get dents, and thin ones come out thick.
+- **The rough version.** Claude returns simple parts with real sizes, as data, never code.
+- **The detailed version.** Claude writes a [Blender](https://www.blender.org) script, and Pluck runs it (`workshop/`). Then it
+  sees its work beside the photo, with the two outlines laid over each other, and tries again. The surfaces are baked into
+  pictures, so the phone only gets points and JPEGs.
+- **Keeping those scripts in.** A web page could try to talk Claude into writing something nasty. So each script runs in a macOS
+  sandbox that can reach its own folder and Blender, and nothing else: none of your files, no network, no other programs.
+  `workshop/check.py` tries 19 ways out, and `bin/check` runs it.
 - **The pull.** `Core/Sources/PluckCore/Stage.swift` holds every rule for gripping, carrying and landing. It has no
   camera or screen code, so the tests can run it.
 
@@ -116,7 +127,7 @@ Your app id comes from your Mac user name. To choose another, or a signing team,
 - Furniture hides things only on iPhones with LiDAR. People hide things on all recent ones.
 - With only the phone, what comes out is a puffed-up picture: good from the front, a guess from the side and back. Lamps
   and vases do best, open things like chairs worst. It also carries any glare or tilt the camera saw.
-- Sizes read from a page belong to its main product, so "customers also viewed" things can come out the wrong size.
+- Sizes in a page's details belong to its main product, so "customers also viewed" things can come out the wrong size.
 - Some external displays and TVs report the wrong size, which makes everything the wrong size too.
 - From other apps, it finds one object at a time, and clear pictures work best. Video keeps changing under your thumb.
 - Only the main display can be pulled from.
@@ -124,6 +135,7 @@ Your app id comes from your Mac user name. To choose another, or a signing team,
 ## Thanks
 
 The idea of letting the model see its own render beside the photo comes from
-[img2threejs](https://github.com/img2threejs/img2threejs). No code from it is used here.
+[img2threejs](https://github.com/img2threejs/img2threejs). No code from it is used here. The detailed models are made in
+[Blender](https://www.blender.org) (GPL), which Pluck runs as a separate program and doesn't include.
 
 [MIT licence](LICENSE)

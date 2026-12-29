@@ -12,7 +12,7 @@ final class Solid {
     private var parts: [(entity: Entity, away: SIMD3<Float>)] = []
     private let picture: CGImage
     /// What it's made of so far. It only ever gets better, whatever order things arrive in.
-    private enum Made: Int { case nothing, puff, shape, model }
+    private enum Made: Int { case nothing, puff, shape, model, craft }
     private var made = Made.nothing
     private var hasModel: Bool { made != .nothing }
     private var shaded = false
@@ -38,18 +38,19 @@ final class Solid {
     /// Returns how much room it takes up.
     func inflate(feet: Float, side: Float) async -> Float? {
         guard let puff = await Task.detached(priority: .userInitiated, operation: { [picture] in Puff(picture, feet: feet) }).value else { return nil }
-        return await dress(puff.mesh, puff.low, puff.high, as: .puff, side: side)
+        guard let skin = Canvas.filled(picture) else { return nil }
+        return await dress(puff.mesh, puff.low, puff.high, skin, as: .puff, side: side)
     }
-    /// The same, with a proper shape under the picture.
-    func wear(_ shape: Shape, side: Float) async -> Float? { await dress(shape.mesh, shape.low, shape.high, as: .shape, side: side) }
+    /// The same, with a proper shape and a back of its own.
+    func wear(_ shape: Shape, side: Float) async -> Float? { await dress(shape.mesh, shape.low, shape.high, shape.skin, as: .shape, side: side) }
 
-    private func dress(_ form: Mesh, _ low: SIMD3<Float>, _ high: SIMD3<Float>, as kind: Made, side: Float) async -> Float? {
+    private func dress(_ form: Mesh, _ low: SIMD3<Float>, _ high: SIMD3<Float>, _ skin: CGImage, as kind: Made, side: Float) async -> Float? {
         var d = MeshDescriptor(name: "\(kind)")
         d.positions = .init(form.positions)
         d.normals = .init(form.normals)
         d.textureCoordinates = .init(form.uvs)
         d.primitives = .triangles(form.indices)
-        guard let mesh = try? await MeshResource(from: [d]), let skin = Canvas.filled(picture), let t = try? await TextureResource(image: skin, options: .init(semantic: .color)), kind.rawValue > made.rawValue else { return nil }
+        guard let mesh = try? await MeshResource(from: [d]), let t = try? await TextureResource(image: skin, options: .init(semantic: .color)), kind.rawValue > made.rawValue else { return nil }
         var m = PhysicallyBasedMaterial()
         m.baseColor = .init(tint: UIColor(white: 0.7, alpha: 1), texture: .init(t))
         // The picture already has light and shade in it, so only some of the room's is added.
@@ -106,12 +107,58 @@ final class Solid {
             // Parts in the very middle have nowhere to go but up.
             pieced.append((e, simd_length(at) > 0.01 ? at * 0.75 : SIMD3(0, reach * 0.3, 0)))
         }
-        guard !pieced.isEmpty else { return nil }
+        return become(pieced, box, .model)
+    }
+
+    /// The best version, with its surfaces baked into pictures.
+    func load(_ craft: Craft) async -> (low: SIMD3<Float>, high: SIMD3<Float>)? {
+        // Anything under a metre or so looks just as good with smaller pictures, and a room full of things has to fit in memory.
+        let small = craft.size.max() < 0.9
+        let pictures = await Task.detached(priority: .userInitiated) {
+            craft.pictures.compactMapValues { data in Canvas.jpeg(data).map { small && $0.width > 2048 ? Canvas.halved($0) : $0 } }
+        }.value
+        func texture(_ k: Craft.Kind, _ use: TextureResource.Semantic) async -> MaterialParameters.Texture? {
+            guard let i = pictures[k] else { return nil }
+            return (try? await TextureResource(image: i, options: .init(semantic: use))).map { .init($0) }
+        }
+        guard let color = await texture(.color, .color) else { return nil }
+        var skin = PhysicallyBasedMaterial()
+        skin.baseColor = .init(tint: .white, texture: color)
+        skin.roughness = await texture(.rough, .raw).map { .init(scale: 1, texture: $0) } ?? .init(floatLiteral: 0.6)
+        skin.metallic = await texture(.metal, .raw).map { .init(scale: 1, texture: $0) } ?? .init(floatLiteral: 0)
+        if let t = await texture(.normal, .normal) { skin.normal = .init(texture: t) }
+        if let t = await texture(.occlusion, .raw) { skin.ambientOcclusion = .init(texture: t) }
+        let middle = (craft.low + craft.high) / 2, reach = simd_length(craft.high - craft.low) / 2
+        var pieced: [(Entity, SIMD3<Float>)] = []
+        for part in craft.parts {
+            var d = MeshDescriptor(name: part.name)
+            d.positions = .init(part.mesh.positions)
+            d.normals = .init(part.mesh.normals)
+            d.textureCoordinates = .init(part.mesh.uvs)
+            d.primitives = .triangles(part.mesh.indices)
+            guard let mesh = try? await MeshResource(from: [d]) else { continue }
+            var m = skin
+            if part.opacity < 0.99 { m.blending = .transparent(opacity: .init(floatLiteral: max(part.opacity, 0.08))) }
+            if part.glow > 0 {
+                // Its own light takes over from the room's instead of adding to it, or a lit lampshade turns white.
+                let own = min(part.glow, 1) * 0.7
+                m.baseColor = .init(tint: UIColor(white: CGFloat(pow(1 - own, 1 / 2.2)), alpha: 1), texture: color)
+                m.emissiveColor = .init(texture: color)
+                m.emissiveIntensity = own * 1.3
+            }
+            let e = ModelEntity(mesh: mesh, materials: [m]), at = mesh.bounds.center - middle
+            pieced.append((e, simd_length(at) > 0.01 ? at * 0.75 : SIMD3(0, reach * 0.3, 0)))
+        }
+        return become(pieced, (craft.low, craft.high), .craft)
+    }
+
+    private func become(_ pieced: [(Entity, SIMD3<Float>)], _ box: (low: SIMD3<Float>, high: SIMD3<Float>), _ kind: Made) -> (low: SIMD3<Float>, high: SIMD3<Float>)? {
+        guard !pieced.isEmpty, kind.rawValue >= made.rawValue else { return nil }
         for p in parts { p.entity.removeFromParent() }
         parts = pieced.map { (entity: $0.0, away: $0.1) }
         for p in parts { body.addChild(p.entity) }
         puffed = nil
-        made = .model
+        made = kind
         shaded = false
         footprint = max(simd_length(SIMD2(box.high.x - box.low.x, box.high.z - box.low.z)) / 2, 0.05)
         return box

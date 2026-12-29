@@ -71,6 +71,13 @@ public struct Finder: Sendable {
     }
 
     /// Found, and ready to pull out.
+    /// Just the main thing in a photo of it, in the photo's own frame.
+    public static func outline(_ photo: CGImage) async -> CGImage? {
+        guard let f = await find(at: SIMD2(0.5, 0.5), in: photo) else { return nil }
+        let h = CGFloat(photo.height)
+        return Canvas.draw(photo.width, photo.height) { $0.draw(f.object, in: CGRect(x: f.rect.minX, y: h - f.rect.maxY, width: f.rect.width, height: f.rect.height)) }
+    }
+
     public struct Lifted: @unchecked Sendable {
         /// The object on a clear square, with some air around it.
         public var picture: CGImage
@@ -139,24 +146,78 @@ public struct Finder: Sendable {
         return (r.results ?? []).filter { $0.confidence > 0.15 && usual[$0.identifier] != nil }.max { $0.confidence < $1.confidence }.flatMap { usual[$0.identifier] }
     }
 
-    /// The same, from what the page calls it. In "Mushroom Table Lamp" the last word is the thing itself.
+    /// The same, from what the page calls it. In "Mushroom Table Lamp" the last word is the thing itself, and in
+    /// "TV Stand for 75 inch TV, with drawers" it's what comes before all the rest.
     public static func usualSize(saying lines: [String]) -> Float? {
         for line in lines {
-            let words = line.lowercased().split { !$0.isLetter }.map(String.init)
-            let sizes = words.compactMap { w in usual[w] ?? also[w] ?? (w.hasSuffix("s") ? usual[String(w.dropLast())] ?? also[String(w.dropLast())] : nil) }
-            if let size = sizes.last { return size }
+            for part in line.lowercased().replacingOccurrences(of: #"\s(?:for|with|w/|fits|by|in|and)\s|[,|:–—(]|\s-\s"#, with: "\n", options: .regularExpression).split(separator: "\n") {
+                let words = part.split { !$0.isLetter }.map(String.init)
+                func size(_ w: String) -> Float? { usual[w] ?? also[w] }
+                func named(_ w: String) -> Float? { size(w) ?? (w.hasSuffix("s") ? size(String(w.dropLast())) : nil) }
+                for i in words.indices.reversed() {
+                    // "Coffee table" says more than "table".
+                    if i > 0, let s = named(words[i - 1] + " " + words[i]) { return s }
+                    if let s = named(words[i]) { return s }
+                }
+            }
         }
         return nil
     }
     private static let also: [String: Float] = ["couch": 2.1, "loveseat": 1.5, "sectional": 2.8, "ottoman": 0.6, "dresser": 1.4, "nightstand": 0.6, "bookcase": 1.8, "mirror": 0.9,
-        "monitor": 0.6, "tv": 1.2, "speaker": 0.3, "bike": 1.75, "tumbler": 0.2, "planter": 0.35, "recliner": 1.0, "wardrobe": 1.9, "fan": 0.5, "rug": 2.0]
+        "monitor": 0.6, "tv": 1.2, "speaker": 0.3, "bike": 1.75, "tumbler": 0.2, "planter": 0.35, "recliner": 1.0, "wardrobe": 1.9, "fan": 0.5, "rug": 2.0,
+        "tv stand": 1.5, "tv console": 1.5, "tv cabinet": 1.5, "tv unit": 1.6, "media console": 1.5, "entertainment center": 1.7, "credenza": 1.6, "sideboard": 1.5, "console": 1.4,
+        "coffee table": 1.0, "side table": 0.55, "end table": 0.55, "accent table": 0.55, "bedside table": 0.6, "night stand": 0.6, "dining table": 1.6, "console table": 1.2,
+        "floor lamp": 1.6, "table lamp": 0.5, "desk lamp": 0.45, "bedside lamp": 0.45, "pendant light": 0.4, "bar stool": 1.0, "counter stool": 0.95, "step stool": 0.4,
+        "office chair": 1.15, "dining chair": 0.9, "lounge chair": 0.95, "gaming chair": 1.3, "bean bag": 0.9, "sofa bed": 2.0, "filing cabinet": 0.7, "shoe rack": 0.9,
+        "coffee maker": 0.36, "coffee machine": 0.36, "espresso machine": 0.35, "air fryer": 0.36, "water bottle": 0.26, "record player": 0.42, "picture frame": 0.4, "wall clock": 0.35]
 
     /// The words on part of the screen, top to bottom.
-    public static func read(_ image: CGImage) -> [String] {
+    public static func read(_ image: CGImage) -> [String] { words(image).map(\.text) }
+
+    /// What a page says about how big a thing is.
+    public struct Reading: Sendable {
+        public var size: Sizes?
+        /// The longest side of things like it, when only the name helps.
+        public var usual: Float?
+        /// The lines about size, which are all Claude gets to see of the page.
+        public var lines: [String] = []
+        public init() {}
+    }
+
+    /// `labels` and `thing` are in the same pixels. `title` is the window's, `earlier` the size lines from other parts of the
+    /// same page, which people scroll past on their way.
+    public static func reading(_ labels: [Sizes.Label], around thing: CGRect, title: String? = nil, earlier: [String] = []) -> Reading {
+        let words = labels.map(\.text), tall = Float(thing.height / max(thing.width, 1))
+        // Titles name one thing. The page itself starts with menus, which name them all, so there it takes a few words.
+        let usual = title.flatMap { usualSize(saying: [$0]) } ?? usualSize(saying: words.filter { $0.split(separator: " ").count > 2 })
+        var r = Reading()
+        r.usual = usual
+        let drawn = Sizes.drawn(labels, around: thing)
+        r.size = drawn ?? Sizes.best(in: [title ?? ""] + words, tall: tall, usual: usual) ?? Sizes.best(in: earlier, tall: tall, usual: usual)
+        if let w = drawn?.width, let h = drawn?.height { r.lines = [String(format: "The drawing says %.3f m wide and %.3f m tall.", w, h)] }
+        r.lines += (words + earlier).filter(Sizes.mentions).prefix(8)
+        return r
+    }
+
+    /// The same words, with where each line is in pixels. A size cut in two at the end of a table cell is put back together.
+    public static func words(_ image: CGImage) -> [Sizes.Label] {
         let r = VNRecognizeTextRequest()
         r.recognitionLevel = .accurate
         r.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: image).perform([r])
-        return (r.results ?? []).sorted { $0.boundingBox.maxY > $1.boundingBox.maxY }.compactMap { $0.topCandidates(1).first?.string }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        var lines = (r.results ?? []).compactMap { o in
+            o.topCandidates(1).first.map { Sizes.Label($0.string, at: CGRect(x: o.boundingBox.minX * w, y: (1 - o.boundingBox.maxY) * h, width: o.boundingBox.width * w, height: o.boundingBox.height * h)) }
+        }.sorted { $0.at.minY < $1.at.minY }
+        var i = 0
+        while i < lines.count {
+            let l = lines[i]
+            if l.text.contains(/\d.*[x×]\s*$/), let j = lines.indices.first(where: { $0 > i && lines[$0].at.minY - l.at.maxY < l.at.height && abs(lines[$0].at.minX - l.at.minX) < l.at.height * 2 && lines[$0].text.first?.isNumber == true }) {
+                lines[i].text += " " + lines[j].text
+                lines.remove(at: j)
+            }
+            i += 1
+        }
+        return lines
     }
 }

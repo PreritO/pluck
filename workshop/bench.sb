@@ -1,0 +1,19 @@
+;; What a script written by Claude may do on this Mac: run Blender on the files in its own folder. Nothing else.
+;; No network, no other programs, none of the user's files.
+(version 1)
+(deny default)
+(deny network*)
+(allow process-exec (literal (param "PYTHON")))
+(allow file-read* (literal "/") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes")
+    (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random")
+    (subpath (param "PYTHON_HOME")) (subpath (param "ENV")) (subpath (param "TOOLS")) (subpath (param "JOB")))
+;; Finding out that a folder exists on the way to one of those, not what's in it.
+(allow file-read-metadata)
+(allow file-write* (subpath (param "JOB")) (literal "/dev/null"))
+;; No links: Pluck reads what's left in the folder, and mustn't be led somewhere else.
+(deny file-write-create (vnode-type SYMLINK))
+(deny file-write-unlink (literal (param "JOB")))
+(allow sysctl-read)
+(allow signal (target self))
+;; Blender asks who the user is as it starts, and crashes without an answer.
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))

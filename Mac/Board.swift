@@ -22,6 +22,8 @@ final class Card: Identifiable {
     /// What the page it came from says about it. Goes to Claude with the picture.
     @ObservationIgnored var hint: String?
     @ObservationIgnored var printed: Sizes?
+    /// How big things with its name usually are, for when the page doesn't say.
+    @ObservationIgnored var usual: Float?
     /// Still reading that page.
     @ObservationIgnored var reading: Task<Void, Never>?
     /// The picture to keep and to build from, once it's pulled out of the screen.
@@ -30,6 +32,10 @@ final class Card: Identifiable {
     /// A rough solid to show until Claude's is ready.
     @ObservationIgnored var shape: Data? { didSet { tall = shape.flatMap(Shape.init)?.high.y } }
     @ObservationIgnored private var tall: Float?
+    /// The best version, as the workshop packed it.
+    @ObservationIgnored var craft: Data?
+    /// The phone has that already.
+    @ObservationIgnored var sent = false
     /// How big its picture really is, side to side, when the page says how big the thing is.
     var side: Float? {
         guard let printed, let lifted else { return nil }
@@ -51,6 +57,12 @@ final class Card: Identifiable {
         await Task.detached { Mesher.bounds(Mesher.build(m)).map { $0.high - $0.low } }.value
     }
     func set(_ m: Model, size: SIMD3<Float>?) { model = m; self.size = size }
+    func set(_ made: Data, name: String, size: SIMD3<Float>) {
+        craft = made
+        sent = false
+        self.size = size
+        if !name.isEmpty { self.name = name }
+    }
 
     /// 0 when it's on the page, 1 when it's gone.
     func out(at now: Date) -> Float {
@@ -113,6 +125,9 @@ final class Board {
     var asking: Card?
     @ObservationIgnored private var line: [Card] = []
     @ObservationIgnored private var building: Card?
+    /// The same, for the workshop.
+    @ObservationIgnored private var bench: [Card] = []
+    @ObservationIgnored private var crafting: Card?
     /// The labels changed while something was out, so the page needs drawing again.
     @ObservationIgnored private var stale = false
 
@@ -131,7 +146,7 @@ final class Board {
             if on {
                 // Maybe a different phone. One that's only reconnecting says what it still has out.
                 showCode = false
-                for c in all { putBack(c) }
+                for c in all { putBack(c); c.sent = false }
                 live ? sendScreen() : schedule()
                 look()
             } else {
@@ -172,6 +187,7 @@ final class Board {
         case .grip(let id, let pull):
             guard let c = card(id) else { return }
             c.pull = pull.isFinite ? max(0, min(pull, 1)) : 0
+            sendBest(c)
             if patch.card === c { c.pull > 0 ? patch.show() : unpatch(c, after: 0.1) }
         case .reach(let id, let at): if at.count == 2 { find(id, at: SIMD2(Double(at[0]), Double(at[1]))) }
         case .plucked(let id):
@@ -179,6 +195,7 @@ final class Board {
             if patch.card === c { patch.show() }
             if loose.contains(where: { $0 === c }) { keep(c) }
             c.isOut = true
+            sendBest(c)
             c.pull = 0
             c.movedAt = .now
             c.splashAt = .now
@@ -189,7 +206,7 @@ final class Board {
                 c.splashAt = .now
             }
         case .flip(let by): flip(by.signum())
-        case .board, .shape, .model, .found, .sized, .replaced: break
+        case .board, .shape, .model, .craft, .found, .sized, .replaced: break
         }
     }
 
@@ -222,11 +239,11 @@ final class Board {
     /// Decides what the phone sees: this page when it's in front, otherwise whatever is.
     private func look() {
         let was = live
-        live = anywhere && connected && !NSApp.isActive || pretend != nil && connected
+        live = anywhere && Self.tryout == nil && connected && !NSApp.isActive || pretend != nil && connected
         guard live != was else { return }
         unpatch()
         loose = []
-        guard live else { screen.stop(); schedule(); return }
+        guard live else { sizes = [:]; screen.stop(); schedule(); return }
         shaper.warmUp()
         if let pretend { return screen.see(pretend) }
         guard let id = NSScreen.screens.first?.id else { return }
@@ -239,14 +256,16 @@ final class Board {
         guard !loose.contains(where: { $0.pull > 0 }) else { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendScreen() } }
         unpatch()
         loose = []
+        skim(picture)
         let mm = CGDisplayScreenSize(id), w = Float(mm.width / 1000), h = Float(mm.height / 1000)
         guard w > 0 else { problem = "This display won't say how big it is, so the phone can't find it."; return }
         Task {
             guard let jpeg = await Task.detached(operation: { NSBitmapImageRep(cgImage: Maker.shrink(picture, to: 1800)).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) }).value, live else { return }
             link.send(.board(id: UUID(), jpeg: jpeg, width: w, height: h, items: [], place: [w / 2, h / 2, Float(id)], live: true))
+            forgotten(but: [])
             // A phone that dropped off and came back needs its things again.
             for c in all where c.isOut {
-                if let m = c.model { link.send(.model(item: c.id, model: m)) } else if let s = c.shape { link.send(.shape(item: c.id, s)) }
+                if c.craft != nil { sendBest(c) } else if let m = c.model { link.send(.model(item: c.id, model: m)) } else if let s = c.shape { link.send(.shape(item: c.id, s)) }
             }
         }
     }
@@ -281,32 +300,62 @@ final class Board {
                 guard let png = seen.png, let shape = await shaper.shape(png), c.model == nil, all.contains(where: { $0 === c }) else { return }
                 c.shape = shape
                 link.send(.shape(item: id, shape))
-                if let side = c.side { link.send(.sized(item: id, side: side)) }
+                size(c)
             }
             // Reading the page takes a moment longer than finding the thing, so its real size follows.
             let window = Self.window(at: CGPoint(x: seen.found.rect.midX / w * display.frame.width, y: seen.found.rect.midY / h * display.frame.height))
+            let earlier = window.flatMap { sizes[$0.title] } ?? [], k = w / display.frame.width
             c.reading = Task {
-                let words = await Task.detached { () -> [String] in
-                    let k = w / display.frame.width, all = CGRect(x: 0, y: 0, width: w, height: h)
-                    guard let part = picture.cropping(to: (window.map { CGRect(x: $0.minX * k, y: $0.minY * k, width: $0.width * k, height: $0.height * k) } ?? all).intersection(all)) else { return [] }
-                    return Finder.read(part)
+                let read = await Task.detached { () -> Finder.Reading in
+                    guard let (part, at) = Self.crop(picture, window?.frame, k) else { return .init() }
+                    return Finder.reading(Finder.words(part), around: seen.found.rect.offsetBy(dx: -at.x, dy: -at.y), title: window?.title, earlier: earlier)
                 }.value
-                guard let size = Sizes(words.joined(separator: "\n")) else { return }
                 // Only the lines about size are passed on, never the rest of the page.
-                c.printed = size
-                c.hint = words.filter { Sizes($0) != nil }.prefix(4).joined(separator: ". ")
-                if c.model == nil, let side = c.side { link.send(.sized(item: id, side: side)) }
+                c.printed = read.size
+                c.usual = read.usual
+                c.hint = read.lines.joined(separator: ". ")
+                size(c)
             }
         }
     }
 
+    /// Tells the phone how big its picture of this is, as far as anyone knows.
+    private func size(_ c: Card) {
+        guard c.model == nil else { return }
+        if let side = c.side { link.send(.sized(item: c.id, side: side, sure: true)) } else if let u = c.usual { link.send(.sized(item: c.id, side: u / 0.76, sure: false)) }
+    }
+
+    /// Sizes are often further down a page than the picture. So while a phone is looking, each part of a page that scrolls by is
+    /// read for them, and they're kept until it stops looking, by the window's title. They never leave this Mac unless their thing is pulled out.
+    @ObservationIgnored private var sizes: [String: [String]] = [:]
+    @ObservationIgnored private var skimming = false
+    private func skim(_ picture: CGImage) {
+        guard !skimming, let display = NSScreen.screens.first, let window = Self.window(at: CGPoint(x: display.frame.width / 2, y: display.frame.height / 2)), !window.title.isEmpty else { return }
+        skimming = true
+        let k = CGFloat(picture.width) / display.frame.width
+        Task {
+            let lines = await Task.detached(priority: .utility) { Self.crop(picture, window.frame, k).map { Finder.read($0.0).filter { Sizes($0) != nil } } ?? [] }.value
+            skimming = false
+            guard live, !lines.isEmpty else { return }
+            if sizes.count > 30 { sizes = [:] }
+            sizes[window.title] = Array((lines + (sizes[window.title] ?? []).filter { !lines.contains($0) }).prefix(24))
+        }
+    }
+
+    /// The part of the screen in a window, and where that starts, in pixels.
+    nonisolated private static func crop(_ picture: CGImage, _ frame: CGRect?, _ k: CGFloat) -> (CGImage, CGPoint)? {
+        let all = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
+        let r = (frame.map { CGRect(x: $0.minX * k, y: $0.minY * k, width: $0.width * k, height: $0.height * k) } ?? all).integral.intersection(all)
+        return picture.cropping(to: r).map { ($0, r.origin) }
+    }
+
     /// The front window here, in points from the top left of the main display.
-    private static func window(at p: CGPoint) -> CGRect? {
+    private static func window(at p: CGPoint) -> (frame: CGRect, title: String)? {
         let mine = ProcessInfo.processInfo.processIdentifier
         for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [] {
             guard (w[kCGWindowLayer] as? Int) == 0, (w[kCGWindowOwnerPID] as? Int32) != mine, let d = w[kCGWindowBounds] as? [String: CGFloat],
                   let r = CGRect(dictionaryRepresentation: d as CFDictionary), r.contains(p) else { continue }
-            return r
+            return (r, w[kCGWindowName] as? String ?? "")
         }
         return nil
     }
@@ -363,7 +412,7 @@ final class Board {
     }
 
     private func sendBoard() {
-        guard connected, !live, let page, shown.width > 10, let window, let screen = window.screen ?? .main, let id = screen.id else { return }
+        guard connected, !live, let page, shown.width > 10, window != nil || Self.tryout != nil, let screen = window?.screen ?? .main, let id = screen.id else { return }
         // The phone needs the page's real size to judge distance, so ask the display how big it is.
         let mm = CGDisplayScreenSize(id)
         guard mm.width > 0 else { problem = "This display won't say how big it is, so the phone can't find it."; return }
@@ -372,8 +421,9 @@ final class Board {
         let items = cards.compactMap { c in page.rects[c.id].map { r in
             LinkMessage.Item(id: c.id, name: c.name, rect: [r.minX, r.minY, r.width, r.height].map(Float.init), cutout: c.cutout.png)
         } }
-        let f = window.frame, place = [f.midX - screen.frame.minX, screen.frame.maxY - f.midY].map { Float($0) * metres } + [Float(id)]
+        let f = window?.frame ?? screen.frame, place = [f.midX - screen.frame.minX, screen.frame.maxY - f.midY].map { Float($0) * metres } + [Float(id)]
         link.send(.board(id: UUID(), jpeg: jpeg, width: Float(shown.width) * metres, height: Float(shown.height) * metres, items: items, place: place, live: false))
+        forgotten(but: items.map(\.id))
         for c in cards { if let m = c.model { link.send(.model(item: c.id, model: m)) } }
     }
 
@@ -385,7 +435,15 @@ final class Board {
 
     // MARK: Cards
 
-    private static var library: URL { URL.applicationSupportDirectory.appending(path: "Pluck/things", directoryHint: .isDirectory) }
+    private static let library = tryout ?? URL.applicationSupportDirectory.appending(path: "Pluck/things", directoryHint: .isDirectory)
+    /// `--things <folder>` keeps things there instead and shows only those, so checks never touch the real ones, or watch the real screen.
+    private static let tryout: URL? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--things"), args.count > i + 1 { return URL(fileURLWithPath: args[i + 1], isDirectory: true) }
+        #endif
+        return nil
+    }()
 
     /// Slow work happens off the main thread, so the window and the pairing code appear at once.
     private func load() async {
@@ -395,7 +453,7 @@ final class Board {
         struct Listing: Decodable { struct Thing: Decodable { var file, name, color: String }; var name: String; var things: [Thing] }
         guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json"), let data = try? Data(contentsOf: url),
               let catalog = try? JSONDecoder().decode([Listing].self, from: data) else { problem = "The furniture list is missing. Try reinstalling Pluck."; return }
-        for listing in catalog {
+        for listing in Self.tryout == nil || saved.isEmpty ? catalog : [] {
             // The first shelf appears right away. The rest fill in behind it.
             let found = await withTaskGroup(of: (Int, Cutout, Model, SIMD3<Float>)?.self) { group in
                 for (i, t) in listing.things.enumerated() {
@@ -430,9 +488,15 @@ final class Board {
                 c.name = m.name
                 c.set(m, size: await Card.measure(m))
             }
+            if let (made, name, size) = await Task.detached(operation: { (try? Data(contentsOf: folder.appending(path: "craft.bin"))).flatMap { d in Craft(d).map { (d, $0.name, $0.size) } } }).value {
+                c.set(made, name: name, size: size)
+            }
             mine.append(c)
         }
         for c in mine.reversed() { stock(c) }
+        // Checks can run while the Mac is locked, when windows never get a size.
+        if Self.tryout != nil, shown == .zero { shown = CGSize(width: 1100, height: 714) }
+        if shelves.count == 1 { layOut() }
         redrawLabels()
         loaded = true
         #if DEBUG
@@ -498,9 +562,10 @@ final class Board {
     /// The user has said yes, once, to sending photos to Claude.
     @ObservationIgnored private var agreed = UserDefaults.standard.bool(forKey: "agreed")
 
-    /// Joins the line. One runs at a time, so a pile of photos can't burn through someone's plan at once.
+    /// Joins the line for a quick version, then the one for the workshop. One of each runs at a time, so a pile of photos can't burn
+    /// through someone's plan at once, and a new thing never waits for another's best version.
     func build(_ c: Card) {
-        guard c.folder != nil, building !== c, !line.contains(where: { $0 === c }) else { return }
+        guard c.folder != nil, building !== c, crafting !== c, !(line + bench).contains(where: { $0 === c }) else { return }
         guard agreed else { asking = c; return }
         c.failure = nil
         c.waiting = true
@@ -524,15 +589,48 @@ final class Board {
         c.work = Task { [weak self] in
             do {
                 await c.reading?.value
-                let printed = c.printed, page = PageMatch()
-                _ = try await Maker().make(photo: photo, hint: c.hint) { m, _ in
-                    let m = printed.flatMap { page.fit(m, to: $0) } ?? m
-                    Task { let size = await Card.measure(m); await self?.arrived(m, size: size, for: c) }
-                }
-            } catch { if !Task.isCancelled, c.model == nil { c.failure = error.localizedDescription } }
-            c.startedBuilding = nil
+                try await self?.sketch(c, photo, only: Maker.hasWorkshop)
+            } catch { if !Task.isCancelled, c.model == nil, !Maker.hasWorkshop { c.failure = error.localizedDescription } }
+            if Maker.hasWorkshop, !Task.isCancelled { self?.bench.append(c) } else { c.startedBuilding = nil }
             self?.building = nil
             self?.next()
+            self?.nextCraft()
+        }
+    }
+
+    /// `only` the rough one, when the workshop will do better than a careful one.
+    private func sketch(_ c: Card, _ photo: URL, only: Bool) async throws {
+        let printed = c.printed, page = PageMatch()
+        var maker = Maker()
+        maker.onlySketch = only
+        _ = try await maker.make(photo: photo, hint: c.hint) { [weak self] m, _ in
+            let m = printed.flatMap { page.fit(m, to: $0) } ?? m
+            Task { let size = await Card.measure(m); await self?.arrived(m, size: size, for: c) }
+        }
+    }
+
+    private func nextCraft() {
+        guard crafting == nil, !bench.isEmpty else { return }
+        let c = bench.removeFirst()
+        guard let photo = c.folder?.appending(path: "photo.png"), let tools = Bundle.main.resourceURL?.appending(path: "workshop") else { return nextCraft() }
+        crafting = c
+        c.work = Task { [weak self] in
+            do {
+                let picture = await Task.detached { () -> (CGImage, CGImage?)? in
+                    guard let i = Self.image(CGImageSourceCreateWithURL(photo as CFURL, nil)) else { return nil }
+                    return (i, await Finder.outline(i))
+                }.value
+                guard let picture else { throw Maker.Failure.badPhoto }
+                try await Maker().craft(photo: picture.0, cutout: picture.1, hint: c.hint, size: c.printed, tools: tools) { m, data in await self?.arrived(m, data, for: c) }
+            } catch {
+                // No luck in the workshop: the careful one without it is the next best thing.
+                if !Task.isCancelled, c.craft == nil {
+                    do { try await self?.sketch(c, photo, only: false) } catch { if !Task.isCancelled, c.model == nil { c.failure = error.localizedDescription } }
+                }
+            }
+            c.startedBuilding = nil
+            self?.crafting = nil
+            self?.nextCraft()
         }
     }
 
@@ -545,9 +643,28 @@ final class Board {
         redrawLabels()
     }
 
+    /// The best version is a few megabytes, so it only goes to the phone once something is being pulled.
+    private func sendBest(_ c: Card) {
+        guard let craft = c.craft, !c.sent, connected else { return }
+        c.sent = true
+        link.send(.craft(item: c.id, craft))
+    }
+
+    /// The phone lets go of whatever isn't on the page or out in the room, so it will need the best version of those again.
+    private func forgotten(but page: [UUID]) { for c in all where !c.isOut && !page.contains(c.id) { c.sent = false } }
+
+    private func arrived(_ m: Craft, _ data: Data, for c: Card) {
+        guard all.contains(where: { $0 === c }) else { return }
+        c.set(data, name: m.name, size: m.size)
+        if let folder = c.folder { try? data.write(to: folder.appending(path: "craft.bin"), options: .atomic) }
+        if c.isOut || c.pull > 0 { sendBest(c) }
+        redrawLabels()
+    }
+
     func remove(_ c: Card) {
         c.work?.cancel()
         line.removeAll { $0 === c }
+        bench.removeAll { $0 === c }
         for i in shelves.indices { shelves[i].cards.removeAll { $0 === c } }
         shelves.removeAll { $0.cards.isEmpty }
         turn = min(turn, max(pages.count - 1, 0))

@@ -172,16 +172,16 @@ final class Session: NSObject {
             guard let solid = visuals.solids[id] else { return }
             Task {
                 guard let box = await solid.load(model) else { return }
-                let c = model.camera ?? .init(yaw: 0, pitch: 0)
-                stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
-                let first = flat.removeValue(forKey: id) != nil
-                if first, let t = stage.things[id], t.isOut {
-                    stage.rebuild(id)
-                    snaps = 0
-                    thump.impactOccurred(intensity: 0.8)
-                    visuals.burst(at: t.center)
-                }
+                built(id, box, model.camera)
                 log.add("event", CACurrentMediaTime(), ["model": model.name, "parts": model.parts.count])
+            }
+        case .craft(let id, let data):
+            guard let solid = visuals.solids[id] else { return }
+            Task {
+                let start = CACurrentMediaTime()
+                guard let craft = await Task.detached(priority: .userInitiated, operation: { Craft(data) }).value, let box = await solid.load(craft) else { return }
+                built(id, box, craft.camera)
+                log.add("event", CACurrentMediaTime(), ["craft": craft.name, "parts": craft.parts.count, "kb": data.count / 1000, "took": CACurrentMediaTime() - start])
             }
         case .found(let id, let item):
             guard id == reaching else { return }
@@ -201,43 +201,57 @@ final class Session: NSObject {
                 guard flat[id] != nil, let shape = await Task.detached(operation: { Shape(data) }).value,
                       let foot = await visuals.solids[id]?.wear(shape, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
                 flat[id]!.foot = foot
-                setSide(id, flat[id]!.side, measured: flat[id]!.measured)
+                setSide(id, flat[id]!.side, flat[id]!.known)
                 log.add("event", CACurrentMediaTime(), ["shape": shape.mesh.indices.count / 3])
             }
-        case .sized(let id, let side):
-            setSide(id, side)
+        case .sized(let id, let side, let sure):
+            log.add("event", CACurrentMediaTime(), ["sized": side * 0.76, "sure": sure])
+            setSide(id, side, sure ? .said : .named)
         case .replaced: forget("Another phone took over. Point at the code to take it back")
         case .grip, .plucked, .incoming, .flip, .reach: break
         }
     }
 
-    /// Things made from their picture alone: how far up it their feet are, its real size, whether the page
-    /// gave that or its looks suggested it, and how much floor it covers for its size once it has a body.
-    private struct Flat { var feet: Float, side: Float = 0.6, measured = false, guessed = false, foot: Float? = nil }
+    /// It has a proper 3D version now, or a better one.
+    private func built(_ id: UUID, _ box: (low: SIMD3<Float>, high: SIMD3<Float>), _ camera: Model.Camera?) {
+        let c = camera ?? .init(yaw: 0, pitch: 0)
+        stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
+        let first = flat.removeValue(forKey: id) != nil
+        guard first, let t = stage.things[id], t.isOut else { return }
+        stage.rebuild(id)
+        snaps = 0
+        thump.impactOccurred(intensity: 0.8)
+        visuals.burst(at: t.center)
+    }
+
+    /// Things made from their picture alone: how far up it their feet are, its real size, how that's known,
+    /// and how much floor it covers for its size once it has a body.
+    private struct Flat { var feet: Float, side: Float = 0.6, known = Known.nothing, foot: Float? = nil }
+    /// Best last: nothing to go on, how it looks, what it's called, what the page says or the user made it.
+    private enum Known: Int { case nothing, looks, named, said }
     @ObservationIgnored private var flat: [UUID: Flat] = [:]
 
     /// Starts something off as its picture, then gives it a body and a likely size a moment later.
     private func puff(_ id: UUID, _ picture: CGImage, feet: Float) {
         flat[id] = Flat(feet: feet)
-        setSide(id, 0.6, measured: false)
+        setSide(id, 0.6, .nothing)
         Task {
             guard let foot = await visuals.solids[id]?.inflate(feet: feet, side: flat[id]?.side ?? 0.6), flat[id] != nil else { return }
             flat[id]!.foot = foot
-            setSide(id, flat[id]!.side, measured: flat[id]!.measured)
+            setSide(id, flat[id]!.side, flat[id]!.known)
         }
         Task {
             guard let usual = await Task.detached(operation: { Finder.usualSize(of: picture) }).value else { return }
             log.add("event", CACurrentMediaTime(), ["usualSize": usual])
-            // What the page says beats a guess, whichever comes first.
-            flat[id]?.guessed = true
-            if flat[id]?.measured == false { setSide(id, usual / 0.76, measured: false) }
+            setSide(id, usual / 0.76, .looks)
         }
     }
 
-    private func setSide(_ id: UUID, _ side: Float, measured: Bool = true) {
-        guard var f = flat[id], (0.02...8).contains(side) else { return }
+    private func setSide(_ id: UUID, _ side: Float, _ known: Known) {
+        // Better knowledge wins, whichever comes first.
+        guard var f = flat[id], (0.02...8).contains(side), known.rawValue >= f.known.rawValue else { return }
         f.side = side
-        f.measured = measured
+        f.known = known
         flat[id] = f
         stage.setPicture(id, side: side, feet: f.feet, foot: f.foot.map { $0 * side })
         visuals.solids[id]?.resize(side)
@@ -294,16 +308,16 @@ final class Session: NSObject {
             visuals.add(id, seen.lifted.picture, gap: seen.gap, size: pose.size)
             puff(id, seen.lifted.picture, feet: seen.lifted.feet)
             act(stage.grip(id, now))
-            let words = await Task.detached(priority: .userInitiated) { Finder.read(seen.picture) }.value, size = Sizes(words.joined(separator: "\n"))
-            log.add("event", CACurrentMediaTime(), ["pageSize": size?.longest as Any?])
-            if let size { setSide(id, seen.lifted.side(size)) } else if flat[id]?.guessed == false, let usual = Finder.usualSize(saying: words) { setSide(id, usual / 0.76, measured: false) }
+            let said = await Task.detached(priority: .userInitiated) { Finder.reading(Finder.words(seen.picture), around: seen.found.rect) }.value
+            log.add("event", CACurrentMediaTime(), ["pageSize": said.size?.longest as Any?])
+            if let size = said.size { setSide(id, seen.lifted.side(size), .said) } else if let usual = said.usual { setSide(id, usual / 0.76, .named) }
         }
     }
 
     /// Two fingers apart or together. Without Claude, nobody else can put a wrong size right.
     func pinch(_ k: Float) {
         guard link == nil, let id = stage.recent, let f = flat[id] else { return }
-        setSide(id, min(max(f.side * k, 0.03), 8))
+        setSide(id, min(max(f.side * k, 0.03), 8), .said)
     }
 
     /// A second finger means turning or resizing, not looking for something.
@@ -420,8 +434,8 @@ final class Session: NSObject {
         case .built(let id):
             thump.impactOccurred(intensity: 1)
             sounds.play(.land)
-            let waiting = flat[id] != nil && link != nil, alone = link == nil
-            hint = waiting ? "Claude is building the real thing. It'll change right there" : alone ? "Drag to move, drag the ring to turn, pinch to resize" : "Drag it to move, or drag its ring to turn it"
+            let waiting = flat[id] != nil && link != nil, alone = link == nil, unsure = flat[id].map { $0.known != .said } ?? false
+            hint = waiting && unsure ? "The page didn't give a size, so this one is a guess" : waiting ? "Claude is building the real thing. It'll change right there" : alone ? "Drag to move, drag the ring to turn, pinch to resize" : "Drag it to move, or drag its ring to turn it"
             DispatchQueue.main.asyncAfter(deadline: .now() + (waiting ? 12 : 6)) { [weak self] in
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
                 hint = nil

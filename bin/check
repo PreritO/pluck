@@ -6,12 +6,16 @@ swift test --package-path Core > build/tests.log 2>&1 & t=$!
 xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 & m=$!
 xcodebuild -project Pluck.xcodeproj -scheme Pluck -destination 'generic/platform=iOS' \
   -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build > build/ios.log 2>&1 & i=$!
+# Only for those who installed Blender: that scripts can't get out of the workshop, and that it still builds.
+bench="$HOME/Library/Application Support/Pluck/workshop/env/bin/python"; w=; box=0
+if [[ -x $bench ]]; then "$bench" -I workshop/check.py "$(mktemp -d)" > build/workshop.log 2>&1 & w=$!; fi
 wait $t; tests=$?
 wait $m; mac=$?
 wait $i; ios=$?
+[[ -z $w ]] || { wait $w; box=$?; tail -1 build/workshop.log; }
 grep -hE 'error:' build/mac.log build/ios.log | sort -u
 grep -E 'error:|recorded an issue|Test run with' build/tests.log
-for r in "tests:$tests" "Mac app:$mac" "iPhone app:$ios"; do
+for r in "tests:$tests" "Mac app:$mac" "iPhone app:$ios" ${w:+"workshop:$box"}; do
   [[ ${r##*:} == 0 ]] && echo "ok    ${r%:*}" || echo "FAIL  ${r%:*}"
 done
-(( tests + mac + ios == 0 ))
+(( tests + mac + ios + box == 0 ))
