@@ -1,0 +1,84 @@
+import Foundation
+import simd
+
+/// One Euro filter: steady when the hand is still, quick when it moves fast.
+public struct OneEuro: Sendable {
+    public var minCutoff: Float
+    public var beta: Float
+    private var value: SIMD3<Float>?
+    public private(set) var velocity = SIMD3<Float>.zero
+    private var time = 0.0
+
+    public init(minCutoff: Float = 1.8, beta: Float = 9) {
+        self.minCutoff = minCutoff
+        self.beta = beta
+    }
+
+    public mutating func reset() { value = nil; velocity = .zero }
+
+    public mutating func update(_ x: SIMD3<Float>, time now: Double) -> SIMD3<Float> {
+        guard let old = value, now > time else {
+            if value == nil { value = x; time = now }
+            return value ?? x
+        }
+        let dt = Float(now - time)
+        velocity += ((x - old) / dt - velocity) * Self.alpha(cutoff: 4, dt)
+        let new = old + (x - old) * Self.alpha(cutoff: minCutoff + beta * simd_length(velocity), dt)
+        value = new
+        time = now
+        return new
+    }
+
+    private static func alpha(cutoff: Float, _ dt: Float) -> Float {
+        let r = 2 * Float.pi * cutoff * dt
+        return r / (r + 1)
+    }
+}
+
+/// The orb: sticks to the fingers when held, drifts to a stop when let go.
+public struct Orb: Sendable {
+    public private(set) var position: SIMD3<Float>
+    public private(set) var isHeld = false
+    private var velocity = SIMD3<Float>.zero
+    private var filter = OneEuro()
+    private var target: (position: SIMD3<Float>, time: Double)?
+
+    /// How close, as seen on screen, a pinch must be to pick the orb up. Metres.
+    public static let grabRadius: Float = 0.08
+    /// Never guess further ahead than this, or the orb overshoots when the hand stops.
+    static let maxLookAhead = 0.06
+
+    public init(position: SIMD3<Float>) { self.position = position }
+
+    public mutating func grab(at hand: SIMD3<Float>, time: Double) {
+        isHeld = true
+        filter.reset()
+        moveHand(to: hand, time: time)
+    }
+
+    public mutating func moveHand(to hand: SIMD3<Float>, time: Double) {
+        guard isHeld else { return }
+        target = (filter.update(hand, time: time), time)
+    }
+
+    public mutating func release() {
+        guard isHeld else { return }
+        isHeld = false
+        velocity = filter.velocity
+        let speed = simd_length(velocity)
+        if speed > 1.5 { velocity *= 1.5 / speed }
+        target = nil
+    }
+
+    /// Call once per drawn frame. Hand readings arrive slower and late, so aim where the hand is now.
+    public mutating func step(now: Double, dt: Float) {
+        if isHeld, let target {
+            let ahead = Float(min(max(now - target.time, 0), Self.maxLookAhead))
+            let aim = target.position + filter.velocity * ahead
+            position += (aim - position) * (1 - exp(-dt / 0.028))
+        } else {
+            position += velocity * dt
+            velocity *= exp(-dt * 5)
+        }
+    }
+}
