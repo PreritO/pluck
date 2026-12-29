@@ -1,0 +1,41 @@
+<!doctype html><meta charset="utf-8">
+<!-- The made-up shop on the laptop. No real shop, no real products: every piece is one of Pluck's own designs. -->
+<style>
+*{box-sizing:border-box;margin:0}
+body{width:1440px;background:#f7f5f1;color:#1d1b18;font:500 17px/1.35 "Avenir Next",system-ui;-webkit-font-smoothing:antialiased}
+.bar{height:58px;background:#e9e7e3;border-bottom:1px solid #d5d2cc;display:flex;align-items:center;gap:9px;padding:0 20px;position:relative}
+.bar i{width:13px;height:13px;border-radius:50%}
+.bar b{position:absolute;left:50%;transform:translateX(-50%);width:560px;height:34px;border-radius:9px;background:#fbfaf8;font:400 15px/34px system-ui;text-align:center;color:#6d6963}
+nav{display:flex;align-items:center;height:74px;padding:0 48px;gap:36px;font-size:17px}
+nav strong{font-size:27px;font-weight:600;letter-spacing:-.02em;margin-right:auto}
+main[hidden]{display:none}main:not([hidden]){display:grid;grid-template-columns:repeat(12,1fr);gap:36px 24px;padding:0 48px 60px}
+figure{grid-column:span 4}
+figure.big{grid-column:span 7;grid-row:span 2}
+figure.side{grid-column:span 5}
+figure div{border-radius:6px;background-size:cover;background-position:center;aspect-ratio:1}
+figure.big div{aspect-ratio:auto;height:700px}
+figure.side div{aspect-ratio:auto;height:305px;background-position:center 46%}
+.more figure.wide{grid-column:span 8}.more figure.wide div{height:330px;aspect-ratio:auto;background-size:auto 150%}
+.more figure.tall{grid-row:span 2}.more figure.tall div{height:715px;aspect-ratio:auto}.more figure div{height:290px;aspect-ratio:auto}
+figcaption{display:grid;grid-template-columns:1fr auto;padding-top:11px;font-size:18px;font-weight:600}
+figcaption span{font-weight:500;color:#7b756c;font-size:15.5px}
+</style>
+<div class="bar"><i style="background:#ee6a5f"></i><i style="background:#f5bd4f"></i><i style="background:#61c454"></i><b>Living room furniture</b></div>
+<nav><strong>Living room</strong><span>Seating</span><span>Tables</span><span>Lighting</span><span>Storage</span><span>Basket</span></nav>
+<main>
+<figure class="big" id="armchair"><div></div><figcaption>Bouclé armchair<em style="font-style:normal">$640</em><span>32.6" W × 30.4" D × 29.2" H</span></figcaption></figure>
+<figure class="side" id="table-lamp"><div></div><figcaption>Mushroom lamp<em style="font-style:normal">$120</em><span>12.6" W × 12.6" D × 16.5" H</span></figcaption></figure>
+<figure class="side" id="side-table"><div></div><figcaption>Side table<em style="font-style:normal">$95</em><span>15.8" W × 15.8" D × 20.5" H</span></figcaption></figure>
+</main>
+<main class="more" hidden>
+<figure class="wide" id="sideboard"><div></div><figcaption>Slatted sideboard<em style="font-style:normal">$890</em><span>66.9" W × 17.7" D × 29.5" H</span></figcaption></figure>
+<figure class="tall" id="lamp"><div></div><figcaption>Arc lamp<em style="font-style:normal">$260</em><span>50.5" W × 24.7" D × 78.7" H</span></figcaption></figure>
+<figure id="guitar"><div></div><figcaption>Acoustic guitar<em style="font-style:normal">$310</em><span>16" W × 14.6" D × 41.2" H</span></figcaption></figure>
+<figure id="monstera"><div></div><figcaption>Monstera<em style="font-style:normal">$75</em><span>36.4" W × 31.3" D × 44.9" H</span></figcaption></figure>
+</main>
+<script>
+const gone = new URLSearchParams(location.search).getAll('gone'), at = new URLSearchParams(location.search).get('photos')
+if (location.search.includes('more')) for (const m of document.querySelectorAll('main')) m.hidden = !m.hidden
+for (const f of document.querySelectorAll('figure')) f.firstElementChild.style.backgroundImage = `url("${at}/${f.id}${gone.includes(f.id) ? '-gone' : ''}.png")`
+if (location.search.includes('where')) onload = () => document.title = JSON.stringify([...document.querySelectorAll('figure')].map(f => { const r = f.firstElementChild.getBoundingClientRect(); return [f.id, r.x, r.y, r.width, r.height] }))
+</script>

@@ -7,3 +7,4 @@ clips/*
 logs/
 .swiftpm/
 .pluck
+__pycache__/

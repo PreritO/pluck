@@ -1,0 +1,43 @@
+#!/bin/zsh
+# Films the launch video, build/launch/pluck-launch.mp4 (1080x1350, 30 fps): a flat being furnished from a laptop. About 40 minutes on an M5 Pro.
+# Needs bin/workshop, ffmpeg, Google Chrome (to draw the shop page) and python3 with numpy and Pillow.
+# The furniture comes from the workshop: make each piece from its design's picture with pluck3d --craft, and put it in build/launch/pieces/<name>.bin.
+# Give it a size and quality for a quick look, such as: bin/launch-film 35 10
+set -eu
+cd "${0:A:h}/.."
+percent=${1:-85} samples=${2:-24} out=$PWD/build/launch
+frames=$out/frames-$percent-$samples shop=$out/shop
+blender=~/Library/Application\ Support/Pluck/workshop/env/bin/python chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+for n in armchair side-table table-lamp sideboard lamp guitar monstera; do [[ -f $out/pieces/$n.bin ]] || { echo "build/launch/pieces/$n.bin is missing."; exit 1; }; done
+mkdir -p $shop $out/ui $frames
+
+draw() { # <page and what to ask of it> <picture> <width> <height>
+  local own=$(mktemp -d) pid i
+  "$chrome" --headless=new --disable-gpu --no-first-run --user-data-dir=$own --allow-file-access-from-files --hide-scrollbars --force-device-scale-factor=2 \
+    --window-size=$3,$4 --virtual-time-budget=3000 --default-background-color=00000000 --screenshot=$2 "file://$PWD/film/$1" > $own/log 2>&1 & pid=$!
+  for i in {1..60}; do sleep 0.3; grep -q "written to file" $own/log && break; done
+  kill $pid 2>/dev/null || true
+  [[ -s $2 ]] || { echo "Chrome didn't draw $1"; exit 1; }
+}
+
+if [[ ! -f $shop/more-sideboard.png ]]; then
+  "$blender" film/shop.py $out/pieces $shop armchair=#b9603c side-table=#e9c9bd:1.79 table-lamp=#27564f:1.79 \
+    sideboard=#8a9c92:2.69 lamp=#c98f3a:0.604 guitar=#3c4f6b:1.49 monstera=#e6bfae:1.49 > $out/shop.log 2>&1
+  gone="" name=page
+  draw "shop.html?photos=$shop" $shop/page.png 1440 933
+  for n in armchair side-table table-lamp; do gone+="&gone=$n" name+=-$n; draw "shop.html?photos=$shop$gone" $shop/$name.png 1440 933; done
+  draw "shop.html?photos=$shop&more" $shop/more.png 1440 933
+  draw "shop.html?photos=$shop&more&gone=sideboard" $shop/more-sideboard.png 1440 933
+fi
+i=0
+python3 -c 'import sys; sys.path.insert(0, "film"); import finish; print("\n".join(finish.HINTS))' | while read -r hint; do draw "overlay.html?hint=${hint// /%20}" $out/ui/hint$i.png 1080 1350; i=$((i + 1)); done
+draw "overlay.html?end" $out/ui/end.png 1080 1350
+
+# One at a time: two at once only fight over the graphics chip. Frames already there are kept, so it can be stopped and started.
+for n in armchair side-table table-lamp page sideboard lamp guitar monstera room end; do
+  echo "Filming $n"
+  "$blender" film/shots.py $n $out/pieces $shop $frames 0 -1 $percent $samples > $out/$n.log 2>&1 || { grep Error $out/$n.log; exit 1; }
+done
+python3 film/sound.py $frames $out/sound.wav > /dev/null
+python3 film/finish.py $frames $out/ui $out/pluck-launch.mp4 $out/sound.wav
+echo $out/pluck-launch.mp4
