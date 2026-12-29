@@ -8,20 +8,27 @@ Drag it back to the laptop and it's a picture again.
 is and roughly how big it is, and builds it from parts, comparing its work with the photo. Best with one
 clear, solid object. Its size is an estimate, so the page says "about".
 
+**Out of any app.** Browse a shop, see a lamp, pull it out. It stands in the room at once as a picture, at the size the
+page gives, and comes together in 3D when Claude is done. No catalog and no copying from shops: only the one thing the
+user pulled, for their own use.
+
+**The furniture page** is there to play with straight away: 36 pieces of our own design, no Claude needed.
+
 **Magical means**
 - It resists, stretches, then pops free. The laptop is left with an empty shape at the same instant.
 - What comes out is recognisably that exact thing, at a believable size.
 - It stands on the floor like a real object: right scale, shadow, hidden by people (and by
   furniture, on iPhones with LiDAR).
-- One thumb does everything. No buttons, no menus.
+- One thumb does everything: pull, drag, turn by the ring, swipe for more. No buttons, no menus.
 
 **Who it's for first:** anyone wondering "would that chair fit there?" while shopping on a laptop.
 
 **Steps**
 1. Thumb and pull, with 3D objects. (built, needs tuning on a real phone)
 2. Any photo to 3D. (built)
-3. Film the demo. (rendered film built, `bin/film`; still to film on a real phone)
-4. Step into a photo: the whole scene, not just one object.
+3. A furniture library, turning things, and pulling out of any app. (built, to be tried on a real phone)
+4. Film the demo. (rendered film built, `bin/film`; still to film on a real phone)
+5. Step into a photo (next): the whole scene, not just one object.
 
 **Not now:** accounts, a server, Android, pinching in the air (tried; one hand holds the phone, so the
 other is too close and half out of view. The code is at the `pinch-version` tag).

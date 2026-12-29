@@ -19,6 +19,14 @@ final class Card: Identifiable {
     var waiting = false
     /// Set for photos the user added; our own pieces have none.
     @ObservationIgnored var folder: URL?
+    /// What the page it came from says about it. Goes to Claude with the picture.
+    @ObservationIgnored var hint: String?
+    @ObservationIgnored var printed: Sizes?
+    /// Still reading that page.
+    @ObservationIgnored var reading: Task<Void, Never>?
+    /// The picture to keep and to build from, once it's pulled out of the screen.
+    @ObservationIgnored var photo: CGImage?
+    @ObservationIgnored var feet: Float = 0
     @ObservationIgnored var work: Task<Void, Never>?
 
     // What the pull effect needs.
@@ -58,7 +66,18 @@ final class Board {
     }
     /// What's on the page now.
     var cards: [Card] { pages.indices.contains(turn) ? pages[turn].cards : [] }
-    private var all: [Card] { shelves.flatMap(\.cards) }
+    private var all: [Card] { shelves.flatMap(\.cards) + loose }
+    /// Found on the screen, not pulled out of it yet.
+    @ObservationIgnored private var loose: [Card] = []
+
+    /// Whether things can be pulled out of any app, not only this page.
+    private(set) var anywhere = UserDefaults.standard.bool(forKey: "anywhere")
+    /// Asking the user before their phone can see the whole screen.
+    var asksAnywhere = false
+    @ObservationIgnored let screen = Screen()
+    @ObservationIgnored private lazy var patch = Patch(model: self)
+    /// The phone is looking at the whole display right now, because another app is in front.
+    @ObservationIgnored private var live = false
 
     func open(shelf: Int) { if let i = pages.firstIndex(where: { $0.shelf == shelf }) { show(i) } }
     func flip(_ by: Int) { if !pages.isEmpty { show((turn + by + pages.count) % pages.count) } }
@@ -102,19 +121,30 @@ final class Board {
                 // Maybe a different phone. One that's only reconnecting says what it still has out.
                 showCode = false
                 for c in all { putBack(c) }
-                schedule()
+                live ? sendScreen() : schedule()
+                look()
             } else {
                 // Phones drop off for a second or two all the time. Wait before covering the page.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     guard let self, !connected else { return }
                     showCode = true
                     for c in all { putBack(c) }
+                    look()
                 }
             }
         }
         link.onMessage = { [weak self] in self?.heard($0) }
         link.host()
         Task { await load() }
+        screen.onChange = { [weak self] in self?.sendScreen() }
+        screen.onFailure = { [weak self] why in
+            guard let self else { return }
+            live = false
+            problem = Screen.allowed ? "Couldn't watch the screen: \(why)" : "Pluck needs your OK to see the screen. Turn it on in System Settings > Privacy & Security > Screen & System Audio Recording, then open Pluck again."
+        }
+        for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in Maker.stopAll() }
         // Another display has another real size.
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main) { [weak self] _ in
@@ -127,9 +157,15 @@ final class Board {
     private func heard(_ message: LinkMessage) {
         func card(_ id: UUID) -> Card? { all.first { $0.id == id } }
         switch message {
-        case .grip(let id, let pull): card(id)?.pull = pull.isFinite ? max(0, min(pull, 1)) : 0
+        case .grip(let id, let pull):
+            guard let c = card(id) else { return }
+            c.pull = pull.isFinite ? max(0, min(pull, 1)) : 0
+            if patch.card === c { c.pull > 0 ? patch.show() : unpatch(c, after: 0.1) }
+        case .reach(let id, let at): if at.count == 2 { find(id, at: SIMD2(Double(at[0]), Double(at[1]))) }
         case .plucked(let id):
             guard let c = card(id) else { return }
+            if patch.card === c { patch.show() }
+            if loose.contains(where: { $0 === c }) { keep(c) }
             c.isOut = true
             c.pull = 0
             c.movedAt = .now
@@ -141,7 +177,7 @@ final class Board {
                 c.splashAt = .now
             }
         case .flip(let by): flip(by.signum())
-        case .board, .model, .replaced: break
+        case .board, .model, .found, .sized, .replaced: break
         }
     }
 
@@ -150,8 +186,146 @@ final class Board {
         guard c.isOut else { return }
         c.isOut = false
         c.movedAt = .now
+        if patch.card === c { unpatch(c, after: 1.6) }
         if stale { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.redrawLabels() } }
     }
+
+    // MARK: Any window
+
+    func setAnywhere(_ on: Bool) {
+        if on, !anywhere, !UserDefaults.standard.bool(forKey: "agreedAnywhere") { asksAnywhere = true; return }
+        anywhere = on
+        UserDefaults.standard.set(on, forKey: "anywhere")
+        if on, !Screen.allowed { Screen.ask() }
+        look()
+    }
+
+    func agreeAnywhere() {
+        UserDefaults.standard.set(true, forKey: "agreedAnywhere")
+        agreed = true
+        UserDefaults.standard.set(true, forKey: "agreed")
+        setAnywhere(true)
+    }
+
+    /// Decides what the phone sees: this page when it's in front, otherwise whatever is.
+    private func look() {
+        let was = live
+        live = anywhere && connected && !NSApp.isActive || pretend != nil && connected
+        guard live != was else { return }
+        unpatch()
+        loose = []
+        guard live else { screen.stop(); schedule(); return }
+        if let pretend { return screen.see(pretend) }
+        guard let id = NSScreen.screens.first?.id else { return }
+        screen.start(id, hiding: patch.window)
+    }
+
+    private func sendScreen() {
+        guard live, let picture = screen.picture, let id = NSScreen.screens.first?.id else { return }
+        // Never swap the page under a thumb. It's sent again as soon as they let go.
+        guard !loose.contains(where: { $0.pull > 0 }) else { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.sendScreen() } }
+        unpatch()
+        loose = []
+        let mm = CGDisplayScreenSize(id), w = Float(mm.width / 1000), h = Float(mm.height / 1000)
+        guard w > 0 else { problem = "This display won't say how big it is, so the phone can't find it."; return }
+        Task {
+            guard let jpeg = await Task.detached(operation: { NSBitmapImageRep(cgImage: Maker.shrink(picture, to: 1800)).representation(using: .jpeg, properties: [.compressionFactor: 0.8]) }).value, live else { return }
+            link.send(.board(id: UUID(), jpeg: jpeg, width: w, height: h, items: [], place: [w / 2, h / 2, Float(id)], live: true))
+            // A phone that dropped off and came back needs its things again.
+            for c in all where c.isOut { if let m = c.model { link.send(.model(item: c.id, model: m)) } }
+        }
+    }
+
+    private func find(_ id: UUID, at p: SIMD2<Double>) {
+        guard live, let picture = screen.picture, (0...1).contains(p.x), (0...1).contains(p.y), let display = NSScreen.screens.first else { return link.send(.found(item: id, nil)) }
+        Task {
+            typealias Seen = (found: Finder.Found, cutout: Cutout, region: CGRect, feet: Float, png: Data?, photo: CGImage?, area: CGRect, patch: (empty: CGImage, object: CGImage)?)
+            let seen: Seen? = await Task.detached {
+                guard let f = await Finder.find(at: p, in: picture), let (cutout, region, feet) = Cutout.from(f) else { return nil }
+                let bounds = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
+                // Claude gets the object with a little of what's around it, not the screen.
+                let near = f.rect.insetBy(dx: -f.rect.width * 0.12 - 8, dy: -f.rect.height * 0.12 - 8).integral.intersection(bounds)
+                let area = f.rect.insetBy(dx: -f.rect.width * 0.25, dy: -f.rect.height * 0.25).integral.intersection(bounds)
+                return (f, cutout, region, feet, cutout.png, picture.cropping(to: near), area, Cutout.patch(picture, f, area: area))
+            }.value
+            guard live, let seen else { return link.send(.found(item: id, nil)) }
+            let w = CGFloat(picture.width), h = CGFloat(picture.height), c = Card(id: id, name: "From your screen", cutout: seen.cutout)
+            c.photo = seen.photo
+            c.feet = seen.feet
+            loose = [c]
+            if let p = seen.patch {
+                let a = seen.area, o = seen.found.rect, k = display.frame.width / w
+                let inner = CGRect(x: (o.minX - a.minX) / a.width, y: (o.minY - a.minY) / a.height, width: o.width / a.width, height: o.height / a.height)
+                patch.cover(c, Page(empty: p.empty, objects: p.object, rects: [id: inner]),
+                            at: CGRect(x: display.frame.minX + a.minX * k, y: display.frame.maxY - a.maxY * k, width: a.width * k, height: a.height * k))
+            }
+            let r = [seen.region.minX / w, seen.region.minY / h, seen.region.width / w, seen.region.height / h].map(Float.init)
+            link.send(.found(item: id, .init(id: id, name: c.name, rect: r, cutout: seen.png, feet: seen.feet)))
+            // Reading the page takes a moment longer than finding the thing, so its real size follows.
+            let window = Self.window(at: CGPoint(x: seen.found.rect.midX / w * display.frame.width, y: seen.found.rect.midY / h * display.frame.height))
+            c.reading = Task {
+                let words = await Task.detached { () -> [String] in
+                    let k = w / display.frame.width, all = CGRect(x: 0, y: 0, width: w, height: h)
+                    guard let part = picture.cropping(to: (window.map { CGRect(x: $0.minX * k, y: $0.minY * k, width: $0.width * k, height: $0.height * k) } ?? all).intersection(all)) else { return [] }
+                    return Finder.read(part)
+                }.value
+                guard let size = Sizes(words.joined(separator: "\n")) else { return }
+                // Only the lines about size are passed on, never the rest of the page.
+                c.printed = size
+                c.hint = words.filter { Sizes($0) != nil }.prefix(4).joined(separator: ". ")
+                let o = seen.found.rect, tall = size.height ?? size.longest * Float(o.height / max(o.width, o.height))
+                link.send(.sized(item: id, side: tall / Float(o.height / seen.region.height)))
+            }
+        }
+    }
+
+    /// The front window here, in points from the top left of the main display.
+    private static func window(at p: CGPoint) -> CGRect? {
+        let mine = ProcessInfo.processInfo.processIdentifier
+        for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? [] {
+            guard (w[kCGWindowLayer] as? Int) == 0, (w[kCGWindowOwnerPID] as? Int32) != mine, let d = w[kCGWindowBounds] as? [String: CGFloat],
+                  let r = CGRect(dictionaryRepresentation: d as CFDictionary), r.contains(p) else { continue }
+            return r
+        }
+        return nil
+    }
+
+    /// Pulled right out: it joins the user's shelf and Claude starts on it.
+    private func keep(_ c: Card) {
+        loose.removeAll { $0 === c }
+        stock(c)
+        guard let photo = c.photo else { return }
+        let folder = Self.library.appending(path: c.id.uuidString, directoryHint: .isDirectory)
+        Task {
+            do {
+                try await Task.detached {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Studio.save(photo, to: folder.appending(path: "photo.png"))
+                }.value
+                c.folder = folder
+                c.photo = nil
+                build(c)
+            } catch { problem = "Couldn't save that picture: \(error.localizedDescription)" }
+        }
+    }
+
+    private func unpatch() { if patch.card != nil { patch.hide() } }
+    private func unpatch(_ c: Card, after s: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self, patch.card === c, !c.isOut, c.pull == 0 else { return }
+            patch.view(hidden: true)
+        }
+    }
+
+    /// A picture to use as the screen, for checks.
+    @ObservationIgnored private lazy var pretend: CGImage? = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--screen"), args.count > i + 1 { return Self.whole(URL(fileURLWithPath: args[i + 1])) }
+        #endif
+        return nil
+    }()
+    nonisolated private static func whole(_ url: URL) -> CGImage? { CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) } }
 
     /// Labels are part of the page, so they only change when nothing is in the air.
     private func redrawLabels() {
@@ -168,8 +342,7 @@ final class Board {
     }
 
     private func sendBoard() {
-        guard connected, let page, shown.width > 10, let screen = window?.screen ?? .main,
-              let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return }
+        guard connected, !live, let page, shown.width > 10, let window, let screen = window.screen ?? .main, let id = screen.id else { return }
         // The phone needs the page's real size to judge distance, so ask the display how big it is.
         let mm = CGDisplayScreenSize(id)
         guard mm.width > 0 else { problem = "This display won't say how big it is, so the phone can't find it."; return }
@@ -178,7 +351,8 @@ final class Board {
         let items = cards.compactMap { c in page.rects[c.id].map { r in
             LinkMessage.Item(id: c.id, name: c.name, rect: [r.minX, r.minY, r.width, r.height].map(Float.init), cutout: c.cutout.png)
         } }
-        link.send(.board(id: UUID(), jpeg: jpeg, width: Float(shown.width) * metres, height: Float(shown.height) * metres, items: items))
+        let f = window.frame, place = [f.midX - screen.frame.minX, screen.frame.maxY - f.midY].map { Float($0) * metres } + [Float(id)]
+        link.send(.board(id: UUID(), jpeg: jpeg, width: Float(shown.width) * metres, height: Float(shown.height) * metres, items: items, place: place, live: false))
         for c in cards { if let m = c.model { link.send(.model(item: c.id, model: m)) } }
     }
 
@@ -242,6 +416,7 @@ final class Board {
         loaded = true
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("--build") { agreed = true }
         if let i = args.firstIndex(of: "--add"), args.count > i + 1 { agreed = true; open(URL(fileURLWithPath: args[i + 1])) }
         #endif
     }
@@ -327,7 +502,10 @@ final class Board {
         c.startedBuilding = .now
         c.work = Task { [weak self] in
             do {
-                _ = try await Maker().make(photo: photo) { m, _ in
+                await c.reading?.value
+                let printed = c.printed
+                _ = try await Maker().make(photo: photo, hint: c.hint) { m, _ in
+                    let m = printed.map { m.fitted(to: $0) } ?? m
                     Task { let size = await Card.measure(m); await self?.arrived(m, size: size, for: c) }
                 }
             } catch { if !Task.isCancelled, c.model == nil { c.failure = error.localizedDescription } }
@@ -396,4 +574,8 @@ final class Board {
         _ = p.loadObject(ofClass: URL.self) { url, _ in DispatchQueue.main.async { if let url { self.open(url) } } }
         return true
     }
+}
+
+extension NSScreen {
+    var id: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
 }

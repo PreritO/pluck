@@ -26,12 +26,13 @@ struct PageSurface: NSViewRepresentable {
         #endif
         return v
     }
-    func updateNSView(_ v: MTKView, context: Context) { context.coordinator.page = model.page }
+    func updateNSView(_ v: MTKView, context: Context) {}
 
     @MainActor final class Painter: NSObject, MTKViewDelegate {
         let device = MTLCreateSystemDefaultDevice()
-        var page: Page?
         private let model: Board
+        /// What to draw: the page and what's on it.
+        var source: @MainActor () -> (Page?, [Card])
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
         private var empty: MTLTexture?
@@ -42,6 +43,7 @@ struct PageSurface: NSViewRepresentable {
 
         init(model: Board) {
             self.model = model
+            source = { (model.page, model.cards) }
             super.init()
             guard let device else { model.problem = "This Mac has no usable graphics device."; return }
             queue = device.makeCommandQueue()
@@ -80,12 +82,13 @@ struct PageSurface: NSViewRepresentable {
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         func draw(in view: MTKView) {
-            guard let page = model.page else { return }
+            let (page, cards) = source()
+            guard let page else { return }
             load(page)
             guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let buffer = queue?.makeCommandBuffer(), let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
             let now = Date.now
-            let spots = model.cards.compactMap { c in page.rects[c.id].map { r in
+            let spots = cards.compactMap { c in page.rects[c.id].map { r in
                 Spot(rect: Self.vector(r), out: c.out(at: now), pull: c.pull, ring: c.splashAt.map { Float(now.timeIntervalSince($0)) }.flatMap { $0 < 2 ? $0 : nil } ?? -1, used: 1)
             } }
             paint(e, spots, aspect: Float(view.drawableSize.width / max(view.drawableSize.height, 1)))

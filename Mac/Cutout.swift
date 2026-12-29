@@ -44,6 +44,29 @@ struct Cutout: @unchecked Sendable {
         return Cutout(object: object, empty: empty)
     }
 
+    /// Something found on the screen, framed the same way. `region` is the square it fills, in pixels from the top left.
+    static func from(_ found: Finder.Found) -> (cutout: Cutout, region: CGRect, feet: Float)? {
+        let big = max(found.rect.width, found.rect.height) / 0.76, s = CGFloat(side), k = s / big
+        let region = CGRect(x: found.rect.midX - big / 2, y: found.rect.midY - big / 2, width: big, height: big)
+        let place = CGRect(x: (s - found.rect.width * k) / 2, y: (s - found.rect.height * k) / 2, width: found.rect.width * k, height: found.rect.height * k)
+        guard let object = canvas({ $0.draw(found.object, in: place) }),
+              let plain = canvas({ $0.setFillColor(CGColor(srgbRed: 0.93, green: 0.91, blue: 0.87, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: s, height: s)) }) else { return nil }
+        return (Cutout(object: object, empty: plain), region, Float(place.minY / s))
+    }
+
+    /// The part of the screen around something, with it and without it. `area` is in pixels from the top left.
+    static func patch(_ screen: CGImage, _ found: Finder.Found, area: CGRect) -> (empty: CGImage, object: CGImage)? {
+        func at(_ r: CGRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
+        let w = Int(area.width), h = Int(area.height), spot = at(found.rect)
+        guard let object = canvas(w, h, { $0.draw(found.object, in: spot) }), let part = screen.cropping(to: area),
+              let holed = canvas(w, h, { c in
+                  c.draw(part, in: CGRect(x: 0, y: 0, width: w, height: h))
+                  c.setBlendMode(.destinationOut)
+                  for dx in [-6, 0, 6] { for dy in [-6, 0, 6] { c.draw(found.object, in: spot.offsetBy(dx: CGFloat(dx), dy: CGFloat(dy))) } }
+              }), let empty = filled(holed) else { return nil }
+        return (empty, object)
+    }
+
     static func from(_ model: Model, backdrop: SIMD3<Double>) -> Cutout? {
         let c = model.camera ?? .init(yaw: 30, pitch: 12), s = CGFloat(side)
         guard let picture = Studio.picture(model, yaw: c.yaw, pitch: c.pitch, side: side, clear: true),
@@ -72,14 +95,14 @@ struct Cutout: @unchecked Sendable {
 
     /// Fills see-through parts by spreading in the colours around them.
     private static func filled(_ image: CGImage) -> CGImage? {
-        let s = CGFloat(side)
-        return canvas { c in
+        let all = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        return canvas(image.width, image.height) { c in
             for n in [2, 4, 8, 16, 32, 64, 128] {
                 guard let small = canvas(side: n, { $0.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n)) }) else { continue }
                 // Repeating turns half-covered pixels solid.
-                for _ in 0..<(n == 2 ? 12 : 1) { c.draw(small, in: CGRect(x: 0, y: 0, width: s, height: s)) }
+                for _ in 0..<(n == 2 ? 12 : 1) { c.draw(small, in: all) }
             }
-            c.draw(image, in: CGRect(x: 0, y: 0, width: s, height: s))
+            c.draw(image, in: all)
         }
     }
 

@@ -23,6 +23,13 @@ public struct ScreenPose: Sendable {
         return SIMD3(w.x, w.y, w.z)
     }
 
+    /// The same glass, showing a picture of another size with its middle this far right and down.
+    public func moved(by d: SIMD2<Float>, size: SIMD2<Float>) -> ScreenPose {
+        var t = transform
+        t.columns.3 += t.columns.0 * d.x + t.columns.2 * d.y
+        return ScreenPose(transform: t, size: size)
+    }
+
     /// Where a straight line meets the screen's surface. May fall outside 0 to 1.
     public func hit(_ ray: Ray) -> SIMD2<Float>? {
         let inverse = transform.inverse
@@ -76,6 +83,8 @@ public struct Thing: Sendable {
 
     public init(id: UUID, rect: SIMD4<Float>) { self.id = id; self.rect = rect }
     public var home: SIMD2<Float> { SIMD2(rect.x + rect.z / 2, rect.y + rect.w / 2) }
+    /// Still only a picture, so it always faces you.
+    public internal(set) var flat = false
     /// The ring on the floor that turns it: its radius, wide enough to clear the thing and to hit with a thumb.
     public var ring: Float { max(foot * 1.12, foot + 0.05, 0.14) }
     /// Where it stands, and how far it has been turned.
@@ -136,6 +145,24 @@ public struct Stage: Sendable {
         screen = nil
     }
 
+    /// Something new on the board, found under a thumb.
+    public mutating func add(_ id: UUID, rect: SIMD4<Float>) {
+        guard things[id] == nil else { return }
+        listed.insert(id)
+        things[id] = Thing(id: id, rect: rect)
+    }
+
+    /// Until its solid version arrives, an item is a standing picture: `side` metres across, its feet this far up.
+    public mutating func setPicture(_ id: UUID, side: Float, feet: Float) {
+        // Our pictures are 2.1 times `reach` across.
+        let half = side / 2.1 / Float(2).squareRoot(), middle = side * (0.5 - feet)
+        setShape(id, low: SIMD3(-half, middle - half, 0), high: SIMD3(half, middle + half, 0), yaw: 0, pitch: 0)
+        things[id]?.flat = true
+    }
+
+    /// Its solid version just arrived: comes together again where it stands.
+    public mutating func rebuild(_ id: UUID) { if things[id]?.place == .placed { things[id]!.built = 0 } }
+
     public mutating func setShape(_ id: UUID, low: SIMD3<Float>, high: SIMD3<Float>, yaw: Float, pitch: Float) {
         guard var t = things[id] else { return }
         let old = t.reach
@@ -143,6 +170,7 @@ public struct Stage: Sendable {
         t.middle = (low + high) / 2
         t.foot = max(simd_length(simd_max(simd_abs(SIMD2(low.x, low.z)), simd_abs(SIMD2(high.x, high.z)))), 0.05)
         t.yaw = yaw; t.pitch = pitch
+        t.flat = false
         if t.place == .placed { t.center = t.spot + t.upright(t.facing).act(t.middle) } else { t.scale *= old / t.reach }
         things[id] = t
     }
@@ -177,7 +205,13 @@ public struct Stage: Sendable {
             } else { t.offset = .zero; t.place = .held }
             return take(t, .pickedUp(t.id))
         }
-        guard let screen, let uv = screen.hit(ray), var t = item(at: uv) else { return nil }
+        guard let screen, let uv = screen.hit(ray), let t = item(at: uv) else { return nil }
+        return grip(t.id, ray)
+    }
+
+    /// Takes hold of something still on the laptop.
+    public mutating func grip(_ id: UUID, _ ray: Ray) -> Effect? {
+        guard active == nil, let screen, let uv = screen.hit(ray), var t = things[id], t.place == .onScreen else { return nil }
         t.hold = simd_distance(ray.origin, screen.world(uv))
         t.offset = screen.world(t.home) - screen.world(uv)
         t.turn = 0
@@ -198,7 +232,7 @@ public struct Stage: Sendable {
 
     /// The thing whose ring is showing: the last one touched, once it stands finished on the floor.
     public var ringed: Thing? {
-        guard let last, let t = things[last] else { return nil }
+        guard let last, let t = things[last], !t.flat else { return nil }
         if t.place == .turning { return t }
         return t.place == .placed && t.built >= 1 ? t : nil
     }
@@ -368,6 +402,7 @@ public struct Stage: Sendable {
                 let before = t.built
                 t.built = min(1, t.built + dt / Self.buildTime)
                 if before < 1, t.built >= 1 { effects.append(.built(id)) }
+                if t.flat { t.facing = Self.bearing(from: t.spot, to: eye) - t.turn }
                 stand(&t, ease(0.13))
             case .flying:
                 guard let screen, let f = t.flight else { t.place = .onScreen; t.lift = 0; break }

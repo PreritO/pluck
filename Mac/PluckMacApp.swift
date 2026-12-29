@@ -17,6 +17,8 @@ struct PluckMacApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Add Picture…") { model.choose() }.keyboardShortcut("o")
                 Button("Show Pairing Code") { model.showCode = true }.keyboardShortcut("k")
+                Divider()
+                AnywhereSwitch(model: model)
             }
             CommandMenu("Shelves") {
                 Button("Next") { model.flip(1) }.keyboardShortcut(.rightArrow, modifiers: [])
@@ -26,6 +28,33 @@ struct PluckMacApp: App {
             }
             CommandGroup(replacing: .pasteboard) { Button("Paste Picture") { model.paste() }.keyboardShortcut("v") }
         }
+        // Stays reachable while you're in another app.
+        MenuBarExtra("Pluck", systemImage: "hand.pinch") {
+            AnywhereSwitch(model: model)
+            Divider()
+            OpenPage(model: model)
+            Button("Quit Pluck") { NSApp.terminate(nil) }
+        }
+    }
+}
+
+struct AnywhereSwitch: View {
+    let model: Board
+    var body: some View {
+        Toggle("Pull Things Out of Any App", isOn: .init(get: { model.anywhere }, set: { on in
+            // The question needs the page in front of the user.
+            if on { NSApp.activate() }
+            model.setAnywhere(on)
+        }))
+    }
+}
+
+struct OpenPage: View {
+    let model: Board
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Open the Furniture Page") { openWindow(id: "main"); NSApp.activate() }
+        Button("Show Pairing Code") { openWindow(id: "main"); NSApp.activate(); model.showCode = true }
     }
 }
 
@@ -70,6 +99,12 @@ struct BoardView: View {
             Button("Not now", role: .cancel) {}
         } message: { _ in
             Text("This sends the photo to Anthropic through Claude Code on this Mac, and uses your own plan. It takes a few minutes. Pluck only asks once.")
+        }
+        .alert("Pull things out of any app?", isPresented: $model.asksAnywhere) {
+            Button("Turn On") { model.agreeAnywhere() }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("While another app is in front, your paired iPhone gets a live picture of this screen over your own Wi-Fi, encrypted. When you pull something out, only its picture and any size printed near it go to Anthropic, through Claude Code on this Mac and your own plan. macOS will ask you to allow screen recording. Turn it off any time in the menu bar.")
         }
         .alert("Pluck", isPresented: .init(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {} message: {
             Text(model.problem ?? "")
@@ -133,6 +168,7 @@ struct PairingCard: View {
                 .padding(16).background(.white, in: .rect(cornerRadius: 18))
             Text("Open Pluck on your iPhone and point it here").font(.title2.weight(.semibold))
             Text("Drop or paste any picture on this page and Claude builds it in 3D").foregroundStyle(.secondary)
+            Toggle("Also pull things out of any other app", isOn: .init(get: { model.anywhere }, set: { model.setAnywhere($0) })).toggleStyle(.switch)
             Button(model.connected ? "Done" : "Hide for now") { model.showCode = false }
         }
         .padding(34)

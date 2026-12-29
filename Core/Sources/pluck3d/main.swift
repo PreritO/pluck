@@ -13,6 +13,19 @@ if args[1] == "--design" {
     print(m.name, m.parts.count, "parts")
     exit(0)
 }
+if args[1] == "--find" {
+    // pluck3d --find <screenshot> <folder> <x> <y> ...: what would come out under a thumb at each spot, 0 to 1.
+    guard args.count > 4, let screen = NSImage(contentsOfFile: args[2])?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { print("usage: pluck3d --find <screenshot> <folder> <x> <y> ..."); exit(2) }
+    let spots = args[4...].compactMap(Double.init)
+    for i in stride(from: 0, to: spots.count - 1, by: 2) {
+        let start = Date(), found = await Finder.find(at: SIMD2(spots[i], spots[i + 1]), in: screen)
+        print(String(format: "%.2f %.2f in %.2f s:", spots[i], spots[i + 1], Date().timeIntervalSince(start)), found.map { "\($0.rect)" } ?? "nothing")
+        if let found { try Studio.save(found.object, to: URL(fileURLWithPath: args[3]).appending(path: "found\(i / 2).png")) }
+    }
+    let words = Finder.read(screen).joined(separator: "\n")
+    print(words.prefix(500), Sizes(words) as Any)
+    exit(0)
+}
 let folder = URL(fileURLWithPath: args[2]), photo = URL(fileURLWithPath: args[1])
 var maker = Maker()
 if args.count > 3 { maker.refinements = Int(args[3]) ?? 1 }

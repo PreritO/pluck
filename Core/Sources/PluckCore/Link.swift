@@ -11,10 +11,20 @@ public enum LinkMessage: Codable, Sendable, Equatable {
         public var rect: [Float]
         /// Just the object on a clear background, as PNG. Same shape as `rect`.
         public var cutout: Data?
-        public init(id: UUID, name: String, rect: [Float], cutout: Data? = nil) { self.id = id; self.name = name; self.rect = rect; self.cutout = cutout }
+        /// How far up its cutout the object's feet are, 0 to 1.
+        public var feet: Float?
+        public init(id: UUID, name: String, rect: [Float], cutout: Data? = nil, feet: Float? = nil) { self.id = id; self.name = name; self.rect = rect; self.cutout = cutout; self.feet = feet }
     }
     /// Mac to phone: everything now on screen as one picture, with its real size in metres.
-    case board(id: UUID, jpeg: Data, width: Float, height: Float, items: [Item])
+    /// `place` is where the picture's middle is on the display, in metres from its top left, then which display.
+    /// When `live`, it's whatever the Mac is showing, and anything in it can be asked for.
+    case board(id: UUID, jpeg: Data, width: Float, height: Float, items: [Item], place: [Float], live: Bool)
+    /// Phone to Mac: what's under a thumb here? `at` is 0 to 1 across and down.
+    case reach(item: UUID, at: [Float])
+    /// Mac to phone: this is. Or, with no item, nothing that stands out.
+    case found(item: UUID, Item?)
+    /// Mac to phone: how big an item's cutout really is, side to side in metres, when the page says.
+    case sized(item: UUID, side: Float)
     /// Mac to phone: the solid version of an item. Sent again if Claude improves it.
     case model(item: UUID, model: Model)
     /// Phone to Mac. `pull` is 0 to 1 while a thumb holds the item, negative once let go.

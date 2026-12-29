@@ -246,3 +246,37 @@ struct Room {
     r.aim(r.c.center); r.press()
     #expect(r.c.place == .sliding)
 }
+
+@Test func somethingFoundUnderTheThumbComesOutAndStandsOnItsFeet() {
+    var r = Room()
+    let lamp = UUID()
+    r.stage.setBoard([])
+    r.stage.screen = r.screen
+    r.aim(r.screen.world(SIMD2(0.5, 0.5))); r.run(0.1); r.press()
+    #expect(r.effects.isEmpty)
+    r.stage.add(lamp, rect: SIMD4(0.3, 0.2, 0.4, 0.6))
+    r.stage.setPicture(lamp, side: 0.5, feet: 0.12)
+    #expect(r.stage.grip(lamp, r.ray) == .gripped(lamp))
+    r.run(0.6, move: SIMD3(0, 0, 0.3))
+    #expect(r.effects.contains(.plucked(lamp)))
+    r.aim(SIMD3(1, -0.75, 1.8)); r.run(0.5); r.lift(); r.run(2.5)
+    let t = r.stage.things[lamp]!
+    // The picture is half a metre across with its feet 6 cm up, so its middle is 19 cm above the floor.
+    #expect(t.place == .placed && abs(t.center.y - (-0.75 + 0.19)) < 0.01 && abs(2.1 * t.reach - 0.5) < 1e-4)
+    // Still a picture, so it turns to face whoever walks round it.
+    r.eye = t.spot + SIMD3(1.5, 1.4, 0); r.run(1)
+    #expect(simd_dot(r.stage.things[lamp]!.orientation.act(SIMD3(0, 0, 1)), SIMD3(1, 0, 0)) > 0.99 && r.stage.ringed == nil)
+    // The page scrolls on. The lamp stays until it's sent home, then it's gone.
+    r.stage.setBoard([]); r.stage.screen = r.screen
+    #expect(r.stage.things[lamp] != nil)
+    _ = r.stage.sendHome(lamp, time: r.now); r.run(1)
+    #expect(r.stage.things[lamp] == nil)
+}
+
+@Test func aNewWindowOnTheSameLaptopIsFoundWithoutLookingAgain() {
+    let whole = Room().screen
+    // The right half of the display.
+    let half = whole.moved(by: SIMD2(0.075, 0), size: SIMD2(0.15, 0.2))
+    #expect(simd_distance(half.world(SIMD2(1, 0)), whole.world(SIMD2(1, 0))) < 1e-5)
+    #expect(simd_distance(half.world(SIMD2(0, 1)), whole.world(SIMD2(0.5, 1))) < 1e-5)
+}

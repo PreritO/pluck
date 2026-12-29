@@ -54,11 +54,15 @@ final class Visuals {
         for o in outlines.values { o.removeFromParent() }
         outlines = [:]
         for (id, s) in solids where !items.contains(where: { $0.id == id }) && !keep(id) { s.root.removeFromParent(); solids[id] = nil }
-        let w = CGFloat(board.width), h = CGFloat(board.height)
-        for item in items {
-            let r = item.rect.map(CGFloat.init)
+        for item in items { add(item, on: size, board) }
+    }
+
+    /// One more thing on the board, found under a thumb.
+    func add(_ item: LinkMessage.Item, on size: SIMD2<Float>, _ board: CGImage? = nil) {
+        do {
+            let r = item.rect.map(CGFloat.init), w = CGFloat(board?.width ?? 0), h = CGFloat(board?.height ?? 0)
             let cutout = item.cutout.flatMap { UIImage(data: $0)?.cgImage }
-            if solids[item.id] == nil, let picture = cutout ?? board.cropping(to: CGRect(x: r[0] * w, y: r[1] * h, width: r[2] * w, height: r[3] * h)) {
+            if solids[item.id] == nil, let picture = cutout ?? board?.cropping(to: CGRect(x: r[0] * w, y: r[1] * h, width: r[2] * w, height: r[3] * h)) {
                 let s = Solid(picture: picture)
                 solids[item.id] = s
                 root.addChild(s.root)

@@ -26,7 +26,9 @@ final class Session: NSObject {
     @ObservationIgnored let visuals = Visuals()
     @ObservationIgnored weak var view: ARView?
     @ObservationIgnored private var link: PeerLink?
-    @ObservationIgnored private var board: (id: UUID, size: SIMD2<Float>)?
+    @ObservationIgnored private var board: (id: UUID, size: SIMD2<Float>, place: [Float], live: Bool)?
+    /// Waiting for the Mac to say what's under the thumb.
+    @ObservationIgnored private var reaching: UUID?
     /// Where to draw the "pull towards you" arrows, when someone is holding on but not pulling.
     var pullCue: CGPoint?
     @ObservationIgnored private var ground = Ground()
@@ -138,14 +140,17 @@ final class Session: NSObject {
 
     private func heard(_ message: LinkMessage) {
         switch message {
-        case .board(let id, let jpeg, let width, let height, let items):
-            guard let image = UIImage(data: jpeg)?.cgImage, width > 0.03, height > 0.03 else { return }
+        case .board(let id, let jpeg, let width, let height, let items, let place, let live):
+            guard let image = UIImage(data: jpeg)?.cgImage, width > 0.03, height > 0.03, place.count == 3 else { return }
             let items = items.filter { $0.rect.count == 4 && $0.rect.allSatisfy { (0...1).contains($0) } && $0.rect[2] > 0.01 && $0.rect[3] > 0.01 }
             let size = SIMD2(width, height)
             let known = Set(stage.things.keys)
-            // A new page in the same place: the laptop is still where it was.
-            let sameSpot = board.map { simd_distance($0.size, size) < 0.002 } == true ? stage.screen : nil
-            board = (id, size)
+            // Another window on the same display: the laptop is still where it was.
+            let sameSpot = board.flatMap { b in
+                b.place[2] == place[2] ? stage.screen?.moved(by: SIMD2(place[0] - b.place[0], place[1] - b.place[1]), size: size) : nil
+            }
+            board = (id, size, place, live)
+            reaching = nil
             stage.setBoard(items.map { ($0.id, SIMD4($0.rect[0], $0.rect[1], $0.rect[2], $0.rect[3])) })
             for i in items {
                 // Until its 3D version arrives, an item is a standing picture 40 cm tall.
@@ -156,13 +161,13 @@ final class Session: NSObject {
             visuals.setBoard(image, size: size, items: items) { stage.things[$0] != nil }
             demo?.show(board: image, size: size)
             if demo == nil { stage.screen = sameSpot }
-            hint = stage.screen == nil ? "Point your phone at the Mac's screen" : Self.start
+            if !anyOut || stage.screen == nil { hint = stage.screen == nil ? "Point your phone at the Mac's screen" : start }
             let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
             reference.name = id.uuidString
             reference.validate { [weak self] error in
                 DispatchQueue.main.async {
                     self?.log.add("event", CACurrentMediaTime(), ["boardCheck": error.map { "\($0)" } ?? "good for tracking"])
-                    if error != nil, !Self.isDemo { self?.hint = "Your phone may struggle to spot this page. Make the Mac window bigger" }
+                    if error != nil, !Self.isDemo, self?.stage.screen == nil { self?.hint = live ? "Can't spot this page. Point at Pluck's own page on the Mac first" : "Your phone may struggle to spot this page. Make the Mac window bigger" }
                 }
             }
             if demo == nil { runCamera(looking: reference) }
@@ -172,20 +177,46 @@ final class Session: NSObject {
                 guard let box = await solid.load(model) else { return }
                 let c = model.camera ?? .init(yaw: 0, pitch: 0)
                 stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
+                if flat.removeValue(forKey: id) != nil, let t = stage.things[id], t.isOut {
+                    stage.rebuild(id)
+                    snaps = 0
+                    thump.impactOccurred(intensity: 0.8)
+                    visuals.burst(at: t.center)
+                }
                 log.add("event", CACurrentMediaTime(), ["model": model.name, "parts": model.parts.count])
             }
+        case .found(let id, let item):
+            guard id == reaching else { return }
+            reaching = nil
+            guard let item, item.id == id, item.rect.count == 4, item.rect.allSatisfy({ (-1...2).contains($0) }), item.rect[2] > 0.005, item.rect[3] > 0.005 else {
+                hint = "Nothing stands out there. Try the middle of a picture"
+                return
+            }
+            let feet = item.feet.map { min(max($0, 0), 0.45) } ?? 0
+            stage.add(id, rect: SIMD4(item.rect[0], item.rect[1], item.rect[2], item.rect[3]))
+            stage.setPicture(id, side: 0.6, feet: feet)
+            flat[id] = feet
+            visuals.add(item, on: size(of: board))
+            // Still holding on? Then it's in your hand already.
+            if thumb != nil, let ray { act(stage.grip(id, ray)) } else { hint = start }
+        case .sized(let id, let side):
+            guard let feet = flat[id], (0.02...8).contains(side) else { return }
+            stage.setPicture(id, side: side, feet: feet)
         case .replaced: forget("Another phone took over. Point at the code to take it back")
-        case .grip, .plucked, .incoming, .flip: break
+        case .grip, .plucked, .incoming, .flip, .reach: break
         }
     }
 
-    private static let start = "Hold your thumb on something, or swipe for more"
+    /// Things that are still only a picture, and how far up it their feet are.
+    @ObservationIgnored private var flat: [UUID: Float] = [:]
+    private var start: String { board?.live == true ? "Hold your thumb on anything on the screen" : "Hold your thumb on something, or swipe for more" }
+    private func size(of b: (id: UUID, size: SIMD2<Float>, place: [Float], live: Bool)?) -> SIMD2<Float> { b?.size ?? SIMD2(0.3, 0.2) }
 
     func foundScreen(_ transform: simd_float4x4) {
         guard let board else { return }
         if stage.screen == nil {
             tap.impactOccurred()
-            if !anyOut { hint = Self.start }
+            if !anyOut { hint = start }
         }
         log.add("screen", CACurrentMediaTime(), ["at": SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z).list,
                                                  "out": SIMD3(transform.columns.1.x, transform.columns.1.y, transform.columns.1.z).list])
@@ -221,7 +252,13 @@ final class Session: NSObject {
         tap.prepare()
         guard let ray else { return }
         let effect = stage.press(ray)
-        if effect == nil {
+        if effect == nil, board?.live == true, let uv = stage.screen?.hit(ray), uv.min() > 0, uv.max() < 1 {
+            let id = UUID()
+            reaching = id
+            hint = "Looking at that"
+            tap.impactOccurred(intensity: 0.4)
+            link?.send(.reach(item: id, at: [uv.x, uv.y]))
+        } else if effect == nil {
             log.add("event", CACurrentMediaTime(), ["missed": stage.screen?.hit(ray).map(\.list) as Any?, "hasScreen": stage.screen != nil])
         }
         act(effect)
@@ -233,7 +270,7 @@ final class Session: NSObject {
         guard thumb != nil else { return }
         // A quick swipe across the laptop turns the page.
         let holding = stage.active.flatMap { stage.things[$0]?.place }
-        if abs(sideways) > 500, abs(sideways) > abs(speed) * 1.5, holding == nil || holding == .gripped, stage.screen.flatMap({ s in ray.flatMap(s.hit) }) != nil {
+        if abs(sideways) > 500, abs(sideways) > abs(speed) * 1.5, board?.live != true, holding == nil || holding == .gripped, stage.screen.flatMap({ s in ray.flatMap(s.hit) }) != nil {
             cancelTouch()
             tap.impactOccurred()
             link?.send(.flip(by: sideways < 0 ? 1 : -1))
@@ -280,8 +317,9 @@ final class Session: NSObject {
         case .built(let id):
             thump.impactOccurred(intensity: 1)
             sounds.play(.land)
-            hint = "Drag it to move, or drag its ring to turn it"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            let waiting = flat[id] != nil
+            hint = waiting ? "Claude is building it in 3D. It'll fill out right there" : "Drag it to move, or drag its ring to turn it"
+            DispatchQueue.main.asyncAfter(deadline: .now() + (waiting ? 12 : 6)) { [weak self] in
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
                 hint = nil
             }

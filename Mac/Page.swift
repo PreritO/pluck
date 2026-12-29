@@ -61,7 +61,7 @@ struct Page {
             c.fillEllipse(in: CGRect(x: r * 0.72, y: r * 0.62, width: r * 0.34, height: r * 0.34))
             let text = x0 - margin * 2
             write("Pull\none\nout.", .systemFont(ofSize: min(text * 0.34, h * 0.17), weight: .black), ink, in: CGRect(x: margin, y: margin * 1.1, width: text, height: h * 0.6), line: 0.84)
-            write("Drop any photo here\nto add it.", .systemFont(ofSize: u * 2.1, weight: .bold), ink, in: CGRect(x: margin, y: h - margin - u * 5.4, width: text, height: u * 5.6))
+            write("Drop any photo\nhere to add it.", .systemFont(ofSize: u * 2.1, weight: .bold), ink, in: CGRect(x: margin, y: h - margin - u * 5.4, width: text, height: u * 5.6))
             for (i, name) in shelves.enumerated() {
                 if i == active {
                     c.setFillColor(ink.cgColor)

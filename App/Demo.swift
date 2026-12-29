@@ -15,6 +15,13 @@ final class Demo {
     private var start: Double?
     private var round = 0
     private var turned = 0
+    /// Where to put the thumb on a live screen: `--reach 0.5,0.5`.
+    private let reach: SIMD2<Float>? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--reach"), args.count > i + 1 else { return nil }
+        let p = args[i + 1].split(separator: ",").compactMap { Float($0) }
+        return p.count == 2 ? SIMD2(p[0], p[1]) : nil
+    }()
     private var pressed = false
     private var item: UUID?
     private let screenAt = SIMD3<Float>(0, 0, -0.5)
@@ -76,9 +83,12 @@ final class Demo {
             return
         }
         let order = session.stage.things.values.sorted { ($0.rect.y, $0.rect.x) < ($1.rect.y, $1.rect.x) }.map(\.id)
-        guard !order.isEmpty else { return }
-        if item == nil || !order.contains(item!) { item = order[round % order.count] }
-        guard let item, let screen = session.stage.screen, let thing = session.stage.things[item] else { return }
+        if reach != nil { item = order.first } else {
+            guard !order.isEmpty else { return }
+            if item == nil || !order.contains(item!) { item = order[round % order.count] }
+        }
+        // On a live screen there's nothing to hold until the thumb asks for it.
+        guard let screen = session.stage.screen, let thing = item.flatMap({ session.stage.things[$0] }) ?? reach.map({ Thing(id: UUID(), rect: SIMD4($0.x, $0.y, 0, 0)) }) else { return }
 
         let home = screen.world(thing.home)
         let near = SIMD3<Float>(0, 0.02, -0.08), back = SIMD3<Float>(0.1, 0.1, 0.35), stand = SIMD3<Float>(0.5, 0.55, 1.2)
@@ -99,14 +109,15 @@ final class Demo {
             let toMe = atan2(eye.x - ring.x, eye.z - ring.z), a = toMe + Float(min(max((t - 7.4) / 1.6, 0), 1)) * 1.4
             look = mix(look, ring + SIMD3(sin(a), 0, cos(a)) * thing.ring, t < 9.2 ? (t - 6.6) / 0.5 : 1 - (t - 9.2) / 0.4)
         }
-        if t > 10 { let e = eye; eye = mix(e, stand, (t - 10) / 1); look = t < 11.4 ? mix(look, thing.center, (t - 10) / 1) : mix(thing.center, screenAt, (t - 11.4) / 0.8) }
+        if t > 10, reach == nil { let e = eye; eye = mix(e, stand, (t - 10) / 1); look = t < 11.4 ? mix(look, thing.center, (t - 10) / 1) : mix(thing.center, screenAt, (t - 11.4) / 0.8) }
         camera.look(at: look, from: eye, relativeTo: nil)
 
         guard let view else { return }
         let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let down = (t > 1 && t < 4.4) || turning || (t > 11.1 && t < 12.6)
+        let down = (t > 1 && t < 4.4) || turning || (reach == nil && t > 11.1 && t < 12.6)
         if down, !pressed { pressed = true; session.press(middle) }
         if !down, pressed { pressed = false; session.release(middle, upward: 0) }
+        if reach != nil, t > 11 { return }
         if t > 14 { round += 1; self.item = nil; start = now + 3 }
     }
 }

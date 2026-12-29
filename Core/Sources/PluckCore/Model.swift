@@ -53,3 +53,30 @@ public struct Model: Codable, Sendable, Equatable {
         public var thickness: Float?    // sheet
     }
 }
+
+extension Model {
+    /// The same thing, bigger or smaller all over.
+    public func scaled(by k: Float) -> Model {
+        var m = self
+        for i in m.parts.indices {
+            m.parts[i].position = m.parts[i].position?.map { $0 * k }
+            m.parts[i].size = m.parts[i].size?.map { $0 * k }
+            m.parts[i].points = m.parts[i].points?.map { $0.map { $0 * k } }
+            m.parts[i].rows = m.parts[i].rows?.map { $0.map { $0.map { $0 * k } } }
+            m.parts[i].radius = m.parts[i].radius.map { $0 * k }
+            m.parts[i].topRadius = m.parts[i].topRadius.map { $0 * k }
+            m.parts[i].height = m.parts[i].height.map { $0 * k }
+            m.parts[i].depth = m.parts[i].depth.map { $0 * k }
+            m.parts[i].flat = m.parts[i].flat.map { $0 * k }
+            m.parts[i].thickness = m.parts[i].thickness.map { $0 * k }
+        }
+        return m
+    }
+
+    /// Made the size its page gives. When the two are far apart, the page was talking about something else.
+    public func fitted(to s: Sizes) -> Model {
+        guard let b = Mesher.bounds(Mesher.build(self)) else { return self }
+        let size = b.high - b.low, k = s.height.map { $0 / size.y } ?? s.longest / size.max()
+        return (0.5...2).contains(k) && abs(k - 1) > 0.01 ? scaled(by: k) : self
+    }
+}

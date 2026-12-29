@@ -6,7 +6,8 @@ import Testing
     let model = Model(name: "Chair", materials: ["wood": .init(color: "#aa7744", roughness: 0.5, metallic: nil, pattern: .wood)],
                       parts: [.init(name: "seat", shape: .box, material: "wood", size: [1, 1, 1])], camera: .init(yaw: 30, pitch: 10))
     let id = UUID()
-    for m: LinkMessage in [.board(id: id, jpeg: Data([1, 2]), width: 0.3, height: 0.2, items: [.init(id: id, name: "Chair", rect: [0, 0, 1, 1])]),
+    for m: LinkMessage in [.board(id: id, jpeg: Data([1, 2]), width: 0.3, height: 0.2, items: [.init(id: id, name: "Chair", rect: [0, 0, 1, 1])], place: [0.1, 0.1, 1], live: true),
+                           .reach(item: id, at: [0.5, 0.5]), .found(item: id, .init(id: id, name: "", rect: [0, 0, 1, 1], feet: 0.1)), .found(item: id, nil), .sized(item: id, side: 1.2),
                            .model(item: id, model: model), .grip(item: id, pull: 0.5), .plucked(item: id), .incoming(item: id, after: 0.3), .flip(by: -1), .replaced] {
         let sent = try PeerLink.encode(m)
         #expect(try PropertyListDecoder().decode(LinkMessage.self, from: sent.dropFirst(4)) == m)
