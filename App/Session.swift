@@ -230,6 +230,8 @@ final class Session: NSObject {
         return Ray(origin: r.origin, direction: r.direction)
     }
 
+    /// Half a thing's size, past which it belongs on the floor and not on a table.
+    private static let bigReach: Float = 0.45
     /// Where the held thing would land. Big things skip tables and go to the floor.
     private func surface(for id: UUID?) -> SIMD3<Float>? {
         guard let thumbRay = ray, let view else { return nil }
@@ -239,7 +241,7 @@ final class Session: NSObject {
             view.session.raycast(ARRaycastQuery(origin: ray.origin, direction: ray.direction, allowing: target, alignment: side))
                 .map { SIMD3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z) }
         }
-        let big = id.flatMap { stage.things[$0] }.map { $0.reach > 0.45 } ?? false
+        let big = id.flatMap { stage.things[$0] }.map { $0.reach > Self.bigReach } ?? false
         let known = hits(.existingPlaneGeometry, .horizontal)
         let wall = hits(.estimatedPlane, .vertical).first.map { simd_length(SIMD2($0.x - ray.origin.x, $0.z - ray.origin.z)) }
         return ground.landing(ray, hits: known + hits(.estimatedPlane, .horizontal), big: big, wall: wall)
@@ -309,7 +311,7 @@ final class Session: NSObject {
             sounds.play(.pluck)
             thump.impactOccurred(intensity: 1)
             if let t = stage.things[id] { visuals.burst(at: t.center) }
-            hint = "Point at the floor and let go"
+            hint = "Point at the floor or a table and let go"
         case .pickedUp: thump.impactOccurred(intensity: 0.7)
         case .placed:
             thump.impactOccurred(intensity: 0.8)
@@ -382,7 +384,7 @@ final class Session: NSObject {
             if home { target = nil }
             // Only offer sending it back once it has properly left.
             let away = stage.screen.map { simd_distance($0.center, eye) > 0.9 } ?? false
-            let ask = home && away ? "Let go to send it back" : "Point at the floor and let go"
+            let ask = home && away ? "Let go to send it back" : (active?.reach ?? 0) > Self.bigReach ? "Point at the floor and let go" : "Point at the floor or a table and let go"
             if hint != ask { hint = ask }
         }
         if let t = active, t.place == .turning {

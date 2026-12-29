@@ -280,3 +280,21 @@ struct Room {
     #expect(simd_distance(half.world(SIMD2(1, 0)), whole.world(SIMD2(1, 0))) < 1e-5)
     #expect(simd_distance(half.world(SIMD2(0, 1)), whole.world(SIMD2(0.5, 1))) < 1e-5)
 }
+
+/// From a real session: the phone knew the floor well and had only just noticed the coffee table in front of it.
+@Test func tablesAreInFrontOfTheFloorBehindThem() {
+    var g = Ground()
+    let floor = UUID(), table = UUID()
+    g.look(from: 0.12); g.see(floor, height: -0.77, area: 6, isFloor: true)
+    let ray = Ray(origin: SIMD3(-0.3, 0.11, 0.13), direction: simd_normalize(SIMD3(-0.07, -0.22, -0.97)))
+    func at(_ y: Float) -> SIMD3<Float> { ray.at((y - ray.origin.y) / ray.direction.y) }
+    // The floor comes first in the list, but it's further away.
+    #expect(g.landing(ray, hits: [at(-0.77), at(-0.25)], big: false) == at(-0.25))
+    // A sofa still goes on the floor.
+    #expect(g.landing(ray, hits: [at(-0.77), at(-0.25)], big: true) == at(-0.77))
+    // Rough and exact measurements of one tabletop give one height, so nothing jitters.
+    g.see(table, height: -0.25, area: 0.5, isFloor: false)
+    #expect(abs(g.landing(ray, hits: [at(-0.22), at(-0.25)], big: false)!.y + 0.25) < 1e-5)
+    // A dining table just under a phone held by someone sitting down.
+    #expect(g.landing(ray, hits: [at(-0.77), at(0.05)], big: false) == at(0.05))
+}

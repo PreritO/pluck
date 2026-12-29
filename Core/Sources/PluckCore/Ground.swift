@@ -35,11 +35,18 @@ public struct Ground: Sendable {
         if let known { floor = known.height }
     }
 
-    /// Where something let go along `ray` ends up. `hits` are measured flat spots on that line, nearest
-    /// first. Big things skip tables. `wall` is how far off the nearest upright surface is.
+    /// Where something let go along `ray` ends up. `hits` are measured flat spots on that line, in
+    /// any order. Big things skip tables. `wall` is how far off the nearest upright surface is.
     public func landing(_ ray: Ray, hits: [SIMD3<Float>], big: Bool, wall: Float? = nil) -> SIMD3<Float>? {
-        let hits = hits.filter { $0.y < ray.origin.y - 0.1 && simd_distance($0, ray.origin) < 7 }
-        if !big, let first = hits.first { return first }
+        // Nearest first, or a table loses to the floor behind it.
+        let hits = hits.filter { $0.y < ray.origin.y - 0.03 && simd_distance($0, ray.origin) < 7 }
+            .sorted { simd_distance($0, ray.origin) < simd_distance($1, ray.origin) }
+        if !big, let first = hits.first {
+            // Rough measurements wobble. Settle on the height of the surface they belong to.
+            let same = planes.values.map(\.height).min { abs($0 - first.y) < abs($1 - first.y) }
+            guard let same, (0.001..<0.05).contains(abs(same - first.y)), ray.direction.y < -1e-3 else { return first }
+            return ray.at((same - ray.origin.y) / ray.direction.y)
+        }
         guard let floor, floor < ray.origin.y - 0.1 else { return hits.first { $0.y < ray.origin.y - Self.drop } }
         if let onFloor = hits.first(where: { abs($0.y - floor) < 0.15 }) { return onFloor }
         let flat = SIMD3(ray.direction.x, 0, ray.direction.z), across = simd_length(flat)
