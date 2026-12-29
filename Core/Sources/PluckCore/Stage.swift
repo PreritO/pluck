@@ -45,7 +45,7 @@ public struct Ray: Sendable {
 
 /// One thing that can be pulled out.
 public struct Thing: Sendable {
-    public enum Place: Equatable, Sendable { case onScreen, gripped, held, sliding, floating, placed, flying }
+    public enum Place: Equatable, Sendable { case onScreen, gripped, held, sliding, turning, floating, placed, flying }
     public let id: UUID
     /// Where its picture is on the board: left, top, width, height, each 0 to 1.
     public var rect: SIMD4<Float>
@@ -76,6 +76,13 @@ public struct Thing: Sendable {
 
     public init(id: UUID, rect: SIMD4<Float>) { self.id = id; self.rect = rect }
     public var home: SIMD2<Float> { SIMD2(rect.x + rect.z / 2, rect.y + rect.w / 2) }
+    /// The ring on the floor that turns it: its radius, wide enough to clear the thing and to hit with a thumb.
+    public var ring: Float { max(foot * 1.12, foot + 0.05, 0.14) }
+    /// Where it stands, and how far it has been turned.
+    public var stands: (at: SIMD3<Float>, turn: Float) { (spot, facing + turn) }
+    var foot: Float = 0.2
+    /// While turning: where the thumb last was around the ring.
+    var thumbAngle: Float = 0
     public var isOut: Bool { place != .onScreen && place != .gripped }
 
     /// Our pictures frame a thing so its side is 2.1 times `reach`.
@@ -134,6 +141,7 @@ public struct Stage: Sendable {
         let old = t.reach
         t.reach = max(simd_length(high - low) / 2, 0.01)
         t.middle = (low + high) / 2
+        t.foot = max(simd_length(simd_max(simd_abs(SIMD2(low.x, low.z)), simd_abs(SIMD2(high.x, high.z)))), 0.05)
         t.yaw = yaw; t.pitch = pitch
         if t.place == .placed { t.center = t.spot + t.upright(t.facing).act(t.middle) } else { t.scale *= old / t.reach }
         things[id] = t
@@ -150,6 +158,15 @@ public struct Stage: Sendable {
             let miss = simd_distance(ray.at(along), t.center)
             return along > 0 && miss < max(t.reach * t.scale * 0.75, 0.05) ? (t, along) : nil
         }.min { $0.1 < $1.1 }
+        if var t = ringed, let p = floorPoint(ray, t.spot.y) {
+            // The near side of the ring always turns. Behind the thing, the thing itself is in the way.
+            let out = simd_length(p - t.spot), front = simd_distance(p, ray.origin) < simd_distance(t.spot, ray.origin)
+            if out > t.ring * 0.84, out < t.ring * 1.3 + 0.03, front || near == nil {
+                t.thumbAngle = Self.bearing(from: t.spot, to: p)
+                t.place = .turning
+                return take(t, .pickedUp(t.id))
+            }
+        }
         if var t = near?.0 {
             t.hold = min(simd_dot(t.center - ray.origin, ray.direction), 0.45)
             t.mayGoHome = true
@@ -177,6 +194,18 @@ public struct Stage: Sendable {
         guard let t = active.flatMap({ things[$0] }), t.place == .sliding else { return ray }
         let a = Self.angles(ray.direction) + t.toFeet, pitch = a.y.clamped(-1.5, -0.03)
         return Ray(origin: ray.origin, direction: SIMD3(sin(a.x) * cos(pitch), sin(pitch), cos(a.x) * cos(pitch)))
+    }
+
+    /// The thing whose ring is showing: the last one touched, once it stands finished on the floor.
+    public var ringed: Thing? {
+        guard let last, let t = things[last] else { return nil }
+        if t.place == .turning { return t }
+        return t.place == .placed && t.built >= 1 ? t : nil
+    }
+
+    private func floorPoint(_ ray: Ray, _ y: Float) -> SIMD3<Float>? {
+        guard ray.direction.y < -0.02, ray.origin.y > y else { return nil }
+        return ray.at((y - ray.origin.y) / ray.direction.y)
     }
 
     /// Compass direction and tilt, in radians.
@@ -208,6 +237,7 @@ public struct Stage: Sendable {
             t.place = .flying
             return .letGo(id)
         }
+        if t.place == .turning { t.place = .placed; return .dropped(id) }
         if let screen, t.mayGoHome || flick, aims(at: screen, ray, flick: flick) {
             let length = Double((simd_distance(t.center, screen.world(t.home)) / 2.2).clamped(0.22, 0.5))
             t.flight = (t.center, t.scale, t.orientation, time, length)
@@ -228,7 +258,7 @@ public struct Stage: Sendable {
         guard let id = active, var t = things[id] else { return nil }
         if t.place == .gripped { return lift(Ray(origin: .zero, direction: SIMD3(0, 0, -1)), surface: nil, flick: false, time: time) }
         active = nil
-        t.place = t.place == .sliding ? .placed : .floating
+        t.place = t.place == .sliding || t.place == .turning ? .placed : .floating
         things[id] = t
         return .dropped(id)
     }
@@ -312,6 +342,13 @@ public struct Stage: Sendable {
                     if let spot = surface ?? (down > 0 && down < 7 ? line.at(down) : nil) { t.spot += (spot - t.spot) * ease(0.05) }
                     stand(&t, ease(0.06))
                 }
+            case .turning:
+                if let ray, id == active, let p = floorPoint(ray, t.spot.y), simd_distance(p, t.spot) > t.ring * 0.15 {
+                    let a = Self.bearing(from: t.spot, to: p), d = a - t.thumbAngle
+                    t.turn += atan2(sin(d), cos(d))
+                    t.thumbAngle = a
+                }
+                stand(&t, ease(0.04))
             case .floating:
                 if let floor, floor < eye.y - 0.1 {
                     // It was waiting for the phone to see the floor. Land under itself, but not on your toes.

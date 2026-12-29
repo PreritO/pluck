@@ -18,6 +18,12 @@ struct PluckMacApp: App {
                 Button("Add Picture…") { model.choose() }.keyboardShortcut("o")
                 Button("Show Pairing Code") { model.showCode = true }.keyboardShortcut("k")
             }
+            CommandMenu("Shelves") {
+                Button("Next") { model.flip(1) }.keyboardShortcut(.rightArrow, modifiers: [])
+                Button("Previous") { model.flip(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
+                Divider()
+                ForEach(Array(model.shelves.enumerated()), id: \.offset) { i, s in Button(s.name) { model.open(shelf: i) } }
+            }
             CommandGroup(replacing: .pasteboard) { Button("Paste Picture") { model.paste() }.keyboardShortcut("v") }
         }
     }
@@ -32,6 +38,15 @@ struct BoardView: View {
             Color(red: 0.955, green: 0.93, blue: 0.885)
             PageSurface(model: model).onGeometryChange(for: CGSize.self) { $0.size } action: { model.shown = $0 }
             GeometryReader { g in
+                // The names themselves are part of the page picture. These catch the clicks.
+                ForEach(Array((model.page?.tabs ?? []).enumerated()), id: \.offset) { i, r in
+                    if model.shelves.indices.contains(i) {
+                        Button { model.open(shelf: i) } label: { Color.clear.contentShape(.rect) }
+                            .buttonStyle(.plain).accessibilityLabel(model.shelves[i].name)
+                            .frame(width: r.width * g.size.width, height: r.height * g.size.height)
+                            .position(x: r.midX * g.size.width, y: r.midY * g.size.height)
+                    }
+                }
                 ForEach(model.cards) { card in
                     if let r = model.page?.rects[card.id] {
                         CardOverlay(card: card, model: model)

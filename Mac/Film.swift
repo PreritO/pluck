@@ -66,9 +66,9 @@ final class Film {
     private let page: Page, painter: PageSurface.Painter, screen: ScreenPose
     private var stage = Stage()
 
-    init?(_ cards: [Card], _ painter: PageSurface.Painter) {
+    init?(_ cards: [Card], shelves: [String], _ painter: PageSurface.Painter) {
         let cards = Array(cards.filter { $0.folder == nil }.prefix(4))
-        guard cards.count == 4, let page = Page.draw(cards, size: CGSize(width: 1360, height: 850)) else { return nil }
+        guard cards.count == 4, let page = Page.draw(cards, shelves: shelves, active: 0, size: CGSize(width: 1360, height: 850)) else { return nil }
         self.page = page
         self.painter = painter
 

@@ -21,7 +21,7 @@ struct PageSurface: NSViewRepresentable {
         }
         if let i = args.firstIndex(of: "--film"), args.count > i + 3, let from = Double(args[i + 2]), let to = Double(args[i + 3]) {
             let painter = context.coordinator
-            Task { while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }; Film(model.cards, painter)?.shoot(into: URL(fileURLWithPath: args[i + 1]), from: from, to: to); exit(0) }
+            Task { while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }; Film(model.cards, shelves: model.shelves.map(\.name), painter)?.shoot(into: URL(fileURLWithPath: args[i + 1]), from: from, to: to); exit(0) }
         }
         #endif
         return v
@@ -119,13 +119,17 @@ struct PageSurface: NSViewRepresentable {
 
         /// Saves the page and the effects as pictures, so they can be checked without a phone.
         func saveFrames(to folder: URL) {
-            guard let p = Page.draw(model.cards, size: CGSize(width: 1360, height: 850)) else { return }
-            let looks: [(String, Float, Float, Float)] = [("rest", 0, 0, -1), ("pull", 0, 0.9, -1), ("leaving", 0.5, 0, 0.08), ("gone", 1, 0, 0.5), ("back", 0, 0, 0.12)]
-            for (name, out, pull, ring) in looks {
-                let spots = model.cards.enumerated().map { i, c in
-                    i == 0 ? Spot(rect: Self.vector(p.rects[c.id]!), out: out, pull: pull, ring: ring, used: 1) : Spot(rect: Self.vector(p.rects[c.id]!), used: 1)
+            for i in 0..<20 {
+                guard let p = model.page else { return }
+                let looks: [(String, Float, Float, Float)] = i > 0 ? [("rest", 0, 0, -1)] : [("rest", 0, 0, -1), ("pull", 0, 0.9, -1), ("leaving", 0.5, 0, 0.08), ("gone", 1, 0, 0.5), ("back", 0, 0, 0.12)]
+                for (name, out, pull, ring) in looks {
+                    let spots = model.cards.enumerated().map { i, c in
+                        i == 0 ? Spot(rect: Self.vector(p.rects[c.id]!), out: out, pull: pull, ring: ring, used: 1) : Spot(rect: Self.vector(p.rects[c.id]!), used: 1)
+                    }
+                    if let picture = picture(p, spots) { try? Studio.save(picture, to: folder.appending(path: "page\(i)-\(name).png")) }
                 }
-                if let picture = picture(p, spots) { try? Studio.save(picture, to: folder.appending(path: "page-\(name).png")) }
+                model.flip(1)
+                if model.turn == 0 { return }
             }
         }
         #endif

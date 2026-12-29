@@ -219,3 +219,30 @@ struct Room {
         #expect(r.stage.things[r.chair] == nil && r.stage.things[r.lamp] != nil)
     }
 }
+
+@Test func draggingTheRingTurnsItOnTheSpot() {
+    var r = Room()
+    r.placeOnFloor()
+    let spot = r.c.stands.at, before = r.c.stands.turn, ring = r.c.ring
+    #expect(r.stage.ringed?.id == r.chair)
+    r.eye = spot + SIMD3(0, 1.5, 2)
+    func onRing(_ a: Float) -> SIMD3<Float> { spot + SIMD3(sin(a), 0, cos(a)) * ring }
+    r.aim(onRing(0)); r.press()
+    #expect(r.c.place == .turning)
+    for i in 1...30 { r.aim(onRing(Float(i) / 30 * .pi / 2)); r.run(0.02) }
+    r.run(0.5); r.lift(); r.run(0.5)
+    #expect(abs(r.c.stands.turn - before - .pi / 2) < 0.05)
+    #expect(r.c.place == .placed && simd_distance(r.c.stands.at, spot) < 1e-4)
+    // All the way round doesn't jump.
+    r.aim(onRing(0)); r.press()
+    for i in 1...60 { r.aim(onRing(Float(i) / 60 * 2 * .pi)); r.run(0.02) }
+    r.lift()
+    #expect(abs(r.c.stands.turn - before - 2.5 * .pi) < 0.1)
+}
+
+@Test func touchingTheThingItselfStillMovesIt() {
+    var r = Room()
+    r.placeOnFloor()
+    r.aim(r.c.center); r.press()
+    #expect(r.c.place == .sliding)
+}

@@ -14,6 +14,7 @@ final class Demo {
     private let laptop = ModelEntity()
     private var start: Double?
     private var round = 0
+    private var turned = 0
     private var pressed = false
     private var item: UUID?
     private let screenAt = SIMD3<Float>(0, 0, -0.5)
@@ -67,9 +68,16 @@ final class Demo {
         let began = start ?? now + 3
         start = began
         let t = now - began
+        // From the second round on, swipe to the next page first.
+        if round > 0, turned < round, t > -2, let view {
+            let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            if pressed { session.release(middle, upward: 0, sideways: -900); pressed = false; turned = round; item = nil }
+            else { session.press(middle); pressed = true }
+            return
+        }
         let order = session.stage.things.values.sorted { ($0.rect.y, $0.rect.x) < ($1.rect.y, $1.rect.x) }.map(\.id)
         guard !order.isEmpty else { return }
-        if item == nil { item = order[round % order.count] }
+        if item == nil || !order.contains(item!) { item = order[round % order.count] }
         guard let item, let screen = session.stage.screen, let thing = session.stage.things[item] else { return }
 
         let home = screen.world(thing.home)
@@ -85,14 +93,20 @@ final class Demo {
             eye = spot + simd_quatf(angle: a, axis: SIMD3(0, 1, 0)).act(from) * (1 - 0.1 * a)
             look = mix(spot, thing.center, (t - 4.6) / 1.5)
         }
+        // Turn it by the ring, then on to sending it home.
+        let ring = thing.stands.at, turning = t > 7.2 && t < 9.2
+        if t > 6.6, t < 9.6 {
+            let toMe = atan2(eye.x - ring.x, eye.z - ring.z), a = toMe + Float(min(max((t - 7.4) / 1.6, 0), 1)) * 1.4
+            look = mix(look, ring + SIMD3(sin(a), 0, cos(a)) * thing.ring, t < 9.2 ? (t - 6.6) / 0.5 : 1 - (t - 9.2) / 0.4)
+        }
         if t > 10 { let e = eye; eye = mix(e, stand, (t - 10) / 1); look = t < 11.4 ? mix(look, thing.center, (t - 10) / 1) : mix(thing.center, screenAt, (t - 11.4) / 0.8) }
         camera.look(at: look, from: eye, relativeTo: nil)
 
         guard let view else { return }
         let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let down = (t > 1 && t < 4.4) || (t > 11.1 && t < 12.6)
+        let down = (t > 1 && t < 4.4) || turning || (t > 11.1 && t < 12.6)
         if down, !pressed { pressed = true; session.press(middle) }
         if !down, pressed { pressed = false; session.release(middle, upward: 0) }
-        if t > 14 { round += 1; self.item = nil; start = now }
+        if t > 14 { round += 1; self.item = nil; start = now + 3 }
     }
 }

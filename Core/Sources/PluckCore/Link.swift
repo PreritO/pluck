@@ -21,6 +21,8 @@ public enum LinkMessage: Codable, Sendable, Equatable {
     case grip(item: UUID, pull: Float)
     case plucked(item: UUID)
     case incoming(item: UUID, after: Double)
+    /// Phone to Mac: show the next (1) or previous (-1) page of things.
+    case flip(by: Int)
     /// Mac to phone: another phone has connected instead.
     case replaced
 }

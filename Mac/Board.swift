@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Observation
 import PluckCore
 import UniformTypeIdentifiers
@@ -43,8 +44,30 @@ final class Card: Identifiable {
 /// The page of things to pull out, and the link to the phone.
 @MainActor @Observable
 final class Board {
+    /// Things shown at once. More than this and they're too small to grab.
     static let most = 6
-    private(set) var cards: [Card] = []
+    static let yours = "Yours"
+
+    /// Everything of one kind. Shown one page at a time.
+    struct Shelf { var name: String; var cards: [Card] }
+    private(set) var shelves: [Shelf] = []
+    /// Which page is showing. Long shelves take several.
+    private(set) var turn = 0
+    private var pages: [(shelf: Int, cards: [Card])] {
+        shelves.enumerated().flatMap { i, s in stride(from: 0, to: s.cards.count, by: Self.most).map { (i, Array(s.cards[$0..<min($0 + Self.most, s.cards.count)])) } }
+    }
+    /// What's on the page now.
+    var cards: [Card] { pages.indices.contains(turn) ? pages[turn].cards : [] }
+    private var all: [Card] { shelves.flatMap(\.cards) }
+
+    func open(shelf: Int) { if let i = pages.firstIndex(where: { $0.shelf == shelf }) { show(i) } }
+    func flip(_ by: Int) { if !pages.isEmpty { show((turn + by + pages.count) % pages.count) } }
+    private func show(_ i: Int) {
+        guard i != turn, pages.indices.contains(i) else { return }
+        for c in cards where !c.isOut { c.pull = 0 }
+        turn = i
+        layOut()
+    }
     private(set) var page: Page?
     /// True once the saved and built-in cards are on the page.
     private(set) var loaded = false
@@ -78,14 +101,14 @@ final class Board {
             if on {
                 // Maybe a different phone. One that's only reconnecting says what it still has out.
                 showCode = false
-                for c in cards { putBack(c) }
+                for c in all { putBack(c) }
                 schedule()
             } else {
                 // Phones drop off for a second or two all the time. Wait before covering the page.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     guard let self, !connected else { return }
                     showCode = true
-                    for c in cards { putBack(c) }
+                    for c in all { putBack(c) }
                 }
             }
         }
@@ -102,7 +125,7 @@ final class Board {
     // MARK: Phone
 
     private func heard(_ message: LinkMessage) {
-        func card(_ id: UUID) -> Card? { cards.first { $0.id == id } }
+        func card(_ id: UUID) -> Card? { all.first { $0.id == id } }
         switch message {
         case .grip(let id, let pull): card(id)?.pull = pull.isFinite ? max(0, min(pull, 1)) : 0
         case .plucked(let id):
@@ -117,6 +140,7 @@ final class Board {
                 self?.putBack(c)
                 c.splashAt = .now
             }
+        case .flip(let by): flip(by.signum())
         case .board, .model, .replaced: break
         }
     }
@@ -160,7 +184,7 @@ final class Board {
 
     private func layOut() {
         guard shown.width > 10, shown.height > 10 else { return }
-        page = Page.draw(cards, size: shown)
+        page = Page.draw(cards, shelves: shelves.map(\.name), active: pages.indices.contains(turn) ? pages[turn].shelf : 0, size: shown)
         schedule()
     }
 
@@ -173,7 +197,36 @@ final class Board {
         let files = FileManager.default
         func made(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast }
         let saved = ((try? files.contentsOfDirectory(at: Self.library, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)) ?? []).sorted { made($0) > made($1) }
-        for folder in saved.prefix(Self.most) {
+        struct Listing: Decodable { struct Thing: Decodable { var file, name, color: String }; var name: String; var things: [Thing] }
+        guard let url = Bundle.main.url(forResource: "catalog", withExtension: "json"), let data = try? Data(contentsOf: url),
+              let catalog = try? JSONDecoder().decode([Listing].self, from: data) else { problem = "The furniture list is missing. Try reinstalling Pluck."; return }
+        for listing in catalog {
+            // The first shelf appears right away. The rest fill in behind it.
+            let found = await withTaskGroup(of: (Int, Cutout, Model, SIMD3<Float>)?.self) { group in
+                for (i, t) in listing.things.enumerated() {
+                    group.addTask {
+                        guard let url = Bundle.main.url(forResource: t.file, withExtension: "json"), let data = try? Data(contentsOf: url),
+                              var m = try? JSONDecoder().decode(Model.self, from: data) else { return nil }
+                        m.camera = .init(yaw: 32, pitch: 12)
+                        guard let cutout = Cutout.from(m, backdrop: Self.color(t.color)), let b = Mesher.bounds(Mesher.build(m)) else { return nil }
+                        return (i, cutout, m, b.high - b.low)
+                    }
+                }
+                var found: [(Int, Cutout, Model, SIMD3<Float>)] = []
+                for await one in group { if let one { found.append(one) } }
+                return found.sorted { $0.0 < $1.0 }
+            }
+            let cards = found.map { i, cutout, m, size in
+                let c = Card(id: Self.id(for: listing.things[i].file), name: listing.things[i].name, cutout: cutout)
+                c.set(m, size: size)
+                return c
+            }
+            guard !cards.isEmpty else { continue }
+            shelves.append(Shelf(name: listing.name, cards: cards))
+            if shelves.count == 1 { layOut() }
+        }
+        var mine: [Card] = []
+        for folder in saved {
             let photo = folder.appending(path: "photo.png")
             guard let cutout = await Task.detached(operation: { Self.image(CGImageSourceCreateWithURL(photo as CFURL, nil)).flatMap { Cutout.from($0) } }).value else { continue }
             let c = Card(id: UUID(uuidString: folder.lastPathComponent) ?? UUID(), name: "Your photo", cutout: cutout)
@@ -182,29 +235,33 @@ final class Board {
                 c.name = m.name
                 c.set(m, size: await Card.measure(m))
             }
-            cards.append(c)
+            mine.append(c)
         }
-        let ours: [(String, String, SIMD3<Double>)] = [
-            ("chair", "Lounge chair", SIMD3(0.49, 0.60, 0.53)), ("tv", "Television", SIMD3(0.20, 0.42, 0.47)),
-            ("lamp", "Arc lamp", SIMD3(0.72, 0.33, 0.22)), ("scooter", "Scooter", SIMD3(0.88, 0.66, 0.27)),
-        ]
-        for (i, (file, name, color)) in ours.enumerated() where cards.count < 4 {
-            guard let url = Bundle.main.url(forResource: file, withExtension: "json"), let data = try? Data(contentsOf: url),
-                  var m = try? JSONDecoder().decode(Model.self, from: data) else { continue }
-            m.camera = .init(yaw: 32, pitch: 12)
-            let model = m
-            guard let cutout = await Task.detached(operation: { Cutout.from(model, backdrop: color) }).value else { continue }
-            // Always the same id, so a phone still knows its chair after this app restarts.
-            let c = Card(id: UUID(uuidString: "504C5543-4B00-4000-8000-00000000000\(i)")!, name: name, cutout: cutout)
-            c.set(m, size: await Card.measure(m))
-            cards.append(c)
-        }
-        layOut()
+        for c in mine.reversed() { stock(c) }
+        redrawLabels()
         loaded = true
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--add"), args.count > i + 1 { agreed = true; open(URL(fileURLWithPath: args[i + 1])) }
         #endif
+    }
+
+    /// Puts one of the user's own things at the front of their shelf, which exists only once there's something on it.
+    private func stock(_ c: Card) {
+        if shelves.last?.name != Self.yours { shelves.append(Shelf(name: Self.yours, cards: [])) }
+        shelves[shelves.count - 1].cards.insert(c, at: 0)
+    }
+
+    nonisolated private static func color(_ hex: String) -> SIMD3<Double> {
+        let v = Int(hex.dropFirst(), radix: 16) ?? 0x808080
+        return SIMD3(Double(v >> 16 & 255), Double(v >> 8 & 255), Double(v & 255)) / 255
+    }
+
+    /// Always the same id for the same thing, so a phone still knows its chair after this app restarts.
+    nonisolated private static func id(for file: String) -> UUID {
+        var b = Array(SHA256.hash(data: Data(file.utf8)).prefix(16))
+        b[6] = b[6] & 0x0f | 0x80; b[8] = b[8] & 0x3f | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
 
     /// Reads a picture at a sensible size, however big the file is.
@@ -215,11 +272,7 @@ final class Board {
     }
 
     private func add(_ read: @escaping @Sendable () -> CGImage?) {
-        // Our own pieces make room. Yours, and anything out in the room, stay.
-        if cards.count >= Self.most, !cards.contains(where: { $0.folder == nil && !$0.isOut }) {
-            problem = "The page holds \(Self.most) things. Hover over one and click ✕ to make room."
-            return
-        }
+        guard loaded else { problem = "Still opening. Try again in a moment."; return }
         let id = UUID(), folder = Self.library.appending(path: id.uuidString, directoryHint: .isDirectory), photo = folder.appending(path: "photo.png")
         Task {
             let made: Result<Cutout, Error>? = await Task.detached {
@@ -236,8 +289,8 @@ final class Board {
             case .success(let cutout):
                 let c = Card(id: id, name: "Your photo", cutout: cutout)
                 c.folder = folder
-                cards.insert(c, at: 0)
-                while cards.count > Self.most, let i = cards.lastIndex(where: { $0.folder == nil && !$0.isOut }) { cards.remove(at: i) }
+                stock(c)
+                turn = pages.firstIndex { $0.shelf == shelves.count - 1 } ?? turn
                 layOut()
                 build(c)
             }
@@ -285,7 +338,7 @@ final class Board {
     }
 
     private func arrived(_ m: Model, size: SIMD3<Float>?, for c: Card) {
-        guard cards.contains(where: { $0 === c }) else { return }
+        guard all.contains(where: { $0 === c }) else { return }
         c.set(m, size: size)
         c.name = m.name
         if let folder = c.folder { try? JSONEncoder().encode(m).write(to: folder.appending(path: "model.json")) }
@@ -296,7 +349,9 @@ final class Board {
     func remove(_ c: Card) {
         c.work?.cancel()
         line.removeAll { $0 === c }
-        cards.removeAll { $0 === c }
+        for i in shelves.indices { shelves[i].cards.removeAll { $0 === c } }
+        shelves.removeAll { $0.cards.isEmpty }
+        turn = min(turn, max(pages.count - 1, 0))
         if let folder = c.folder { try? FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
         layOut()
     }

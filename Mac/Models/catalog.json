@@ -1,0 +1,217 @@
+[
+ {
+  "name": "Highlights",
+  "things": [
+   {
+    "file": "chair",
+    "name": "Lounge chair",
+    "color": "#7d9987"
+   },
+   {
+    "file": "tv",
+    "name": "Television",
+    "color": "#336b78"
+   },
+   {
+    "file": "lamp",
+    "name": "Arc lamp",
+    "color": "#b85438"
+   },
+   {
+    "file": "scooter",
+    "name": "Scooter",
+    "color": "#e0a845"
+   }
+  ]
+ },
+ {
+  "name": "Seating",
+  "things": [
+   {
+    "file": "armchair",
+    "name": "Boucle armchair",
+    "color": "#b85438"
+   },
+   {
+    "file": "dining-chair",
+    "name": "Dining chair",
+    "color": "#336b78"
+   },
+   {
+    "file": "rocking-chair",
+    "name": "Rocking chair",
+    "color": "#e0a845"
+   },
+   {
+    "file": "office-chair",
+    "name": "Desk chair",
+    "color": "#d9a79a"
+   },
+   {
+    "file": "bar-stool",
+    "name": "Counter stool",
+    "color": "#7d9988"
+   },
+   {
+    "file": "ottoman",
+    "name": "Pouf",
+    "color": "#39506e"
+   }
+  ]
+ },
+ {
+  "name": "Sofas & beds",
+  "things": [
+   {
+    "file": "sofa",
+    "name": "Velvet sofa",
+    "color": "#7d9988"
+   },
+   {
+    "file": "loveseat",
+    "name": "Loveseat",
+    "color": "#d9a79a"
+   },
+   {
+    "file": "sectional",
+    "name": "Sectional",
+    "color": "#336b78"
+   },
+   {
+    "file": "daybed",
+    "name": "Daybed",
+    "color": "#e0a845"
+   },
+   {
+    "file": "bed",
+    "name": "Queen bed",
+    "color": "#c98a68"
+   }
+  ]
+ },
+ {
+  "name": "Tables",
+  "things": [
+   {
+    "file": "dining-table",
+    "name": "Dining table",
+    "color": "#b85438"
+   },
+   {
+    "file": "coffee-table",
+    "name": "Coffee table",
+    "color": "#7d9988"
+   },
+   {
+    "file": "desk",
+    "name": "Writing desk",
+    "color": "#39506e"
+   },
+   {
+    "file": "side-table",
+    "name": "Side table",
+    "color": "#8fb0bd"
+   },
+   {
+    "file": "console",
+    "name": "Console",
+    "color": "#e0a845"
+   },
+   {
+    "file": "nightstand",
+    "name": "Nightstand",
+    "color": "#d9a79a"
+   }
+  ]
+ },
+ {
+  "name": "Storage",
+  "things": [
+   {
+    "file": "bookcase",
+    "name": "Bookcase",
+    "color": "#336b78"
+   },
+   {
+    "file": "sideboard",
+    "name": "Sideboard",
+    "color": "#d9c7a8"
+   },
+   {
+    "file": "dresser",
+    "name": "Dresser",
+    "color": "#d9a79a"
+   },
+   {
+    "file": "wall-shelf",
+    "name": "Ladder shelf",
+    "color": "#e0a845"
+   },
+   {
+    "file": "bar-cart",
+    "name": "Bar cart",
+    "color": "#7a4a5c"
+   },
+   {
+    "file": "wardrobe",
+    "name": "Wardrobe",
+    "color": "#7d9988"
+   }
+  ]
+ },
+ {
+  "name": "Lighting",
+  "things": [
+   {
+    "file": "table-lamp",
+    "name": "Mushroom lamp",
+    "color": "#39506e"
+   },
+   {
+    "file": "tripod-lamp",
+    "name": "Tripod lamp",
+    "color": "#6b7a4a"
+   },
+   {
+    "file": "paper-lantern",
+    "name": "Paper lantern",
+    "color": "#b85438"
+   },
+   {
+    "file": "desk-lamp",
+    "name": "Desk lamp",
+    "color": "#d9a79a"
+   },
+   {
+    "file": "pendant-stand",
+    "name": "Globe lamp",
+    "color": "#336b78"
+   }
+  ]
+ },
+ {
+  "name": "Living",
+  "things": [
+   {
+    "file": "monstera",
+    "name": "Monstera",
+    "color": "#d9a79a"
+   },
+   {
+    "file": "mirror",
+    "name": "Arched mirror",
+    "color": "#7a4a5c"
+   },
+   {
+    "file": "record-player",
+    "name": "Record player",
+    "color": "#8fb0bd"
+   },
+   {
+    "file": "guitar",
+    "name": "Guitar",
+    "color": "#336b78"
+   }
+  ]
+ }
+]

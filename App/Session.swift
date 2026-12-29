@@ -36,6 +36,7 @@ final class Session: NSObject {
     @ObservationIgnored private var lastPull: Float = -1
     @ObservationIgnored private var lastTap = 0.0
     @ObservationIgnored private var snaps = 0
+    @ObservationIgnored private var lastNotch: Int?
     @ObservationIgnored private var lostAt: Double?
     @ObservationIgnored private let log = FlightLog.shared
     @ObservationIgnored private let eyes = Eyes()
@@ -142,6 +143,8 @@ final class Session: NSObject {
             let items = items.filter { $0.rect.count == 4 && $0.rect.allSatisfy { (0...1).contains($0) } && $0.rect[2] > 0.01 && $0.rect[3] > 0.01 }
             let size = SIMD2(width, height)
             let known = Set(stage.things.keys)
+            // A new page in the same place: the laptop is still where it was.
+            let sameSpot = board.map { simd_distance($0.size, size) < 0.002 } == true ? stage.screen : nil
             board = (id, size)
             stage.setBoard(items.map { ($0.id, SIMD4($0.rect[0], $0.rect[1], $0.rect[2], $0.rect[3])) })
             for i in items {
@@ -152,7 +155,8 @@ final class Session: NSObject {
             }
             visuals.setBoard(image, size: size, items: items) { stage.things[$0] != nil }
             demo?.show(board: image, size: size)
-            hint = "Point your phone at the Mac's screen"
+            if demo == nil { stage.screen = sameSpot }
+            hint = stage.screen == nil ? "Point your phone at the Mac's screen" : Self.start
             let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
             reference.name = id.uuidString
             reference.validate { [weak self] error in
@@ -171,15 +175,17 @@ final class Session: NSObject {
                 log.add("event", CACurrentMediaTime(), ["model": model.name, "parts": model.parts.count])
             }
         case .replaced: forget("Another phone took over. Point at the code to take it back")
-        case .grip, .plucked, .incoming: break
+        case .grip, .plucked, .incoming, .flip: break
         }
     }
+
+    private static let start = "Hold your thumb on something, or swipe for more"
 
     func foundScreen(_ transform: simd_float4x4) {
         guard let board else { return }
         if stage.screen == nil {
             tap.impactOccurred()
-            if !anyOut { hint = "Hold your thumb on something" }
+            if !anyOut { hint = Self.start }
         }
         log.add("screen", CACurrentMediaTime(), ["at": SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z).list,
                                                  "out": SIMD3(transform.columns.1.x, transform.columns.1.y, transform.columns.1.z).list])
@@ -223,8 +229,16 @@ final class Session: NSObject {
 
     func move(_ p: CGPoint) { if thumb != nil { thumb = p } }
 
-    func release(_ p: CGPoint, upward speed: CGFloat) {
+    func release(_ p: CGPoint, upward speed: CGFloat, sideways: CGFloat = 0) {
         guard thumb != nil else { return }
+        // A quick swipe across the laptop turns the page.
+        let holding = stage.active.flatMap { stage.things[$0]?.place }
+        if abs(sideways) > 500, abs(sideways) > abs(speed) * 1.5, holding == nil || holding == .gripped, stage.screen.flatMap({ s in ray.flatMap(s.hit) }) != nil {
+            cancelTouch()
+            tap.impactOccurred()
+            link?.send(.flip(by: sideways < 0 ? 1 : -1))
+            return
+        }
         thumb = p
         if let ray { act(stage.lift(ray, surface: surface(for: stage.active), flick: speed > 900, time: CACurrentMediaTime())) }
         thumb = nil
@@ -266,7 +280,7 @@ final class Session: NSObject {
         case .built(let id):
             thump.impactOccurred(intensity: 1)
             sounds.play(.land)
-            hint = "Walk around it. Drag to move, or drag it back to the Mac"
+            hint = "Drag it to move, or drag its ring to turn it"
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
                 hint = nil
@@ -333,6 +347,13 @@ final class Session: NSObject {
             let ask = home && away ? "Let go to send it back" : "Point at the floor and let go"
             if hint != ask { hint = ask }
         }
+        if let t = active, t.place == .turning {
+            // A soft click every 15 degrees.
+            let notch = Int((t.stands.turn / (.pi / 12)).rounded(.down))
+            if let old = lastNotch, old != notch { tap.impactOccurred(intensity: 0.35) }
+            lastNotch = notch
+        } else { lastNotch = nil }
+        visuals.hideHandle = filming
         visuals.update(stage, target: target, now: now, dt: dt)
         if active != nil || showStats {
             log.add("draw", now, ["dt": dt, "eye": eye.list, "place": active.map { "\($0.place)" }, "at": active?.center.list, "scale": active?.scale,
@@ -400,13 +421,13 @@ final class TouchView: ARView {
     private var main: UITouch?
     private var other: UITouch?
     private var angle: CGFloat?
-    private var trail: [(t: Double, y: CGFloat)] = []
+    private var trail: [(t: Double, p: CGPoint)] = []
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches {
             if main == nil {
                 main = t
-                trail = [(t.timestamp, t.location(in: self).y)]
+                trail = [(t.timestamp, t.location(in: self))]
                 model?.press(t.location(in: self))
             } else if other == nil { other = t; angle = nil }
         }
@@ -415,7 +436,7 @@ final class TouchView: ARView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let main, touches.contains(main) {
             let p = main.location(in: self)
-            trail = (trail + [(main.timestamp, p.y)]).filter { main.timestamp - $0.t < 0.12 }
+            trail = (trail + [(main.timestamp, p)]).filter { main.timestamp - $0.t < 0.12 }
             model?.move(p)
         }
         guard let main, let other else { return }
@@ -428,10 +449,10 @@ final class TouchView: ARView {
         if let other, touches.contains(other) { self.other = nil }
         guard let main, touches.contains(main) else { return }
         let p = main.location(in: self), first = trail.first
-        let speed = first.map { ($0.y - p.y) / max(main.timestamp - $0.t, 0.02) } ?? 0
+        func speed(_ d: (CGPoint) -> CGFloat) -> CGFloat { first.map { d($0.p) / max(main.timestamp - $0.t, 0.02) } ?? 0 }
         self.main = nil
         other = nil
-        model?.release(p, upward: speed)
+        model?.release(p, upward: speed { $0.y - p.y }, sideways: speed { p.x - $0.x })
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

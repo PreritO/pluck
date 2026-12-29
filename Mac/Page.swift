@@ -8,15 +8,24 @@ struct Page {
     var objects: CGImage
     /// Where each card is, 0 to 1 from the top left.
     var rects: [UUID: CGRect]
+    /// Where each shelf's name is, the same way.
+    var tabs: [CGRect] = []
 
-    @MainActor static func draw(_ cards: [Card], size: CGSize) -> Page? {
+    @MainActor static func draw(_ cards: [Card], shelves: [String], active: Int, size: CGSize) -> Page? {
         let k: CGFloat = min(2, 3000 / size.width), w = size.width, h = size.height, u = min(w, h * 1.5) / 100
         let cols = cards.count <= 1 ? 1 : cards.count <= 4 ? 2 : 3, rows = max(1, Int(ceil(Double(cards.count) / Double(cols))))
-        let left = w * (cols == 3 ? 0.27 : 0.36), gap = u * 1.8, label = u * 3.6, margin = u * 3
-        let side = min((w - left - margin - gap * CGFloat(cols - 1)) / CGFloat(cols), (h - margin * 2 - (label + gap * 0.5) * CGFloat(rows)) / CGFloat(rows))
+        let left = w * (cols == 3 ? 0.27 : 0.36), bar = u * 5.6, gap = u * 1.8, label = u * 3.6, margin = u * 3
+        let side = min((w - left - margin - gap * CGFloat(cols - 1)) / CGFloat(cols), (h - margin * 2 - bar - (label + gap * 0.5) * CGFloat(rows)) / CGFloat(rows))
         guard side > 20 else { return nil }
         let gridW = side * CGFloat(cols) + gap * CGFloat(cols - 1), gridH = (side + label) * CGFloat(rows) + gap * 0.5 * CGFloat(rows - 1)
-        let x0 = w - margin - gridW, y0 = (h - gridH) / 2
+        let x0 = w - margin - gridW, y0 = bar + (h - bar - gridH) / 2
+        // Shelf names run along the top, ending where the pictures end.
+        var tabFont = NSFont.systemFont(ofSize: u * 1.9, weight: .bold)
+        func wide(_ s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: tabFont]).width + u * 2.4 }
+        let room = w - left - margin, total = shelves.map(wide).reduce(0, +)
+        if total > room { tabFont = .systemFont(ofSize: u * 1.9 * room / total, weight: .bold) }
+        var tabs: [CGRect] = [], tx = w - margin - shelves.map(wide).reduce(0, +)
+        for s in shelves { tabs.append(CGRect(x: tx, y: y0 - u * 5, width: wide(s), height: u * 3.4)); tx += wide(s) }
         var frames: [UUID: CGRect] = [:]
         for (i, c) in cards.enumerated() {
             frames[c.id] = CGRect(x: x0 + CGFloat(i % cols) * (side + gap), y: y0 + CGFloat(i / cols) * (side + label + gap * 0.5), width: side, height: side)
@@ -53,6 +62,15 @@ struct Page {
             let text = x0 - margin * 2
             write("Pull\none\nout.", .systemFont(ofSize: min(text * 0.34, h * 0.17), weight: .black), ink, in: CGRect(x: margin, y: margin * 1.1, width: text, height: h * 0.6), line: 0.84)
             write("Drop any photo here\nto add it.", .systemFont(ofSize: u * 2.1, weight: .bold), ink, in: CGRect(x: margin, y: h - margin - u * 5.4, width: text, height: u * 5.6))
+            for (i, name) in shelves.enumerated() {
+                if i == active {
+                    c.setFillColor(ink.cgColor)
+                    c.addPath(CGPath(roundedRect: up(tabs[i]), cornerWidth: u * 1.7, cornerHeight: u * 1.7, transform: nil))
+                    c.fillPath()
+                }
+                let paper = NSColor(srgbRed: 0.955, green: 0.93, blue: 0.885, alpha: 1), high = tabFont.ascender - tabFont.descender
+                write(name, tabFont, i == active ? paper : ink, in: tabs[i].insetBy(dx: u * 1.2 - 1, dy: (tabs[i].height - high * 1.05) / 2))
+            }
             for card in cards {
                 guard let f = frames[card.id] else { continue }
                 c.saveGState()
@@ -71,7 +89,8 @@ struct Page {
         }
         let objects = layer { c in for card in cards { if let f = frames[card.id] { c.draw(card.cutout.object, in: up(f)) } } }
         guard let empty, let objects else { return nil }
-        return Page(empty: empty, objects: objects, rects: frames.mapValues { CGRect(x: $0.minX / w, y: $0.minY / h, width: $0.width / w, height: $0.height / h) })
+        return Page(empty: empty, objects: objects, rects: frames.mapValues { CGRect(x: $0.minX / w, y: $0.minY / h, width: $0.width / w, height: $0.height / h) },
+                    tabs: tabs.map { CGRect(x: $0.minX / w, y: $0.minY / h, width: $0.width / w, height: $0.height / h) })
     }
 
     /// Sizes of your photos are Claude's estimate, so they're rounded and say so.

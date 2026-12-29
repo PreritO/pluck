@@ -11,6 +11,8 @@ final class Visuals {
     private let ring = ModelEntity()
     private let sparks = Entity()
     private var ringShown: Float = 0
+    /// For filming: the turning ring only shows while you use it.
+    var hideHandle = false
     private var additive: UnlitMaterial.Program?
 
     init() {
@@ -81,10 +83,19 @@ final class Visuals {
             o.components.set(OpacityComponent(opacity: t.place == .gripped ? 1 : 0.18 + 0.27 * breathe))
         }
         let held = stage.active.flatMap { stage.things[$0] }.flatMap { $0.place == .held ? $0 : nil }
-        ringShown += ((held != nil && target != nil ? 1 : 0) - ringShown) * (1 - exp(-dt / 0.08))
+        // The same ring shows where a carried thing will land, and turns the one that's standing.
+        let handle = held == nil && stage.active.map({ stage.things[$0]?.place == .turning }) != false ? stage.ringed.flatMap { hideHandle && $0.place != .turning ? nil : $0 } : nil
+        let bright: Float = held != nil && target != nil ? 1 : handle.map { $0.place == .turning ? 1 : 0.45 } ?? 0
+        ringShown += (bright - ringShown) * (1 - exp(-dt / 0.08))
         ring.isEnabled = ringShown > 0.02
+        if let handle {
+            ring.position = handle.stands.at + SIMD3(0, 0.004, 0)
+            ring.scale = SIMD3(repeating: handle.ring)
+            ring.orientation = simd_quatf(angle: handle.stands.turn, axis: SIMD3(0, 1, 0))
+        }
         if let held, let target, let solid = solids[held.id] {
             ring.position = target + SIMD3(0, 0.004, 0)
+            ring.orientation = simd_quatf(angle: 0, axis: SIMD3(0, 1, 0))
             ring.scale = SIMD3(repeating: solid.footprint * (1 + 0.04 * breathe))
         }
         ring.components.set(OpacityComponent(opacity: ringShown))
