@@ -9,7 +9,7 @@ public struct Maker: Sendable {
         case noClaude, badPhoto, claude(String), empty
         public var errorDescription: String? {
             switch self {
-            case .noClaude: "Claude Code isn't installed on this Mac."
+            case .noClaude: "Claude Code isn't on this Mac. Get it at claude.com/claude-code, sign in, then try again."
             case .badPhoto: "Couldn't read that photo."
             case .claude(let why): "Claude couldn't build it: \(why)"
             case .empty: "Claude's answer had no usable shapes."
@@ -19,7 +19,10 @@ public struct Maker: Sendable {
 
     public var refinements = 1
     public var effort = "medium"
-    public var modelID = "claude-opus-5-6"
+    /// Change it with `defaults write <Mac app id> model <name>`.
+    public var modelID = UserDefaults.standard.string(forKey: "model") ?? "claude-opus-5-6"
+    /// Seconds one round may take.
+    public var limit = 600.0
     public init() {}
 
     /// Calls `draft` with every version as it arrives, best last.
@@ -67,32 +70,79 @@ public struct Maker: Sendable {
     }
 
     private func claude(_ ask: String, in folder: URL) async throws -> Model {
-        let places = ["\(NSHomeDirectory())/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-        guard let tool = places.first(where: FileManager.default.isExecutableFile) else { throw Failure.noClaude }
-        let p = Process(), out = Pipe()
+        guard let tool = Self.tool else { throw Failure.noClaude }
+        let p = Process(), out = Pipe(), err = Pipe()
         p.executableURL = URL(fileURLWithPath: tool)
         // It may only read files, only in this folder, and none of the user's own settings or hooks apply.
-        p.arguments = ["-p", ask, "--model", modelID, "--effort", effort, "--system-prompt", Self.guide, "--tools", "Read",
-                       "--allowedTools", "Read(./**)", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+        p.arguments = ["-p", ask, "--model", modelID, "--effort", effort, "--system-prompt", Self.guide, "--restricted", "--permission-mode", "dontAsk",
+                       "--tools", "Read", "--allowedTools", "Read(./**)", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
                        "--output-format", "json", "--json-schema", Self.schema]
+        // Apps opened from Finder get a bare PATH, and some installs of Claude Code need `node` from beside it.
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = [(tool as NSString).deletingLastPathComponent, "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
+        p.environment = env
         p.currentDirectoryURL = folder
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        let data = await withTaskCancellationHandler {
-            await withCheckedContinuation { done in
-                DispatchQueue.global().async { done.resume(returning: out.fileHandleForReading.readDataToEndOfFile()) }
-            }
+        p.standardError = err
+        guard try Self.running.start(p) else { throw CancellationError() }
+        defer { Self.running.finished(p) }
+        let late = DispatchWorkItem { p.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: late)
+        func all(_ pipe: Pipe) async -> Data {
+            await withCheckedContinuation { done in DispatchQueue.global().async { done.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) } }
+        }
+        let (data, complaint) = await withTaskCancellationHandler {
+            async let a = all(out), b = all(err)
+            return await (a, b)
         } onCancel: { p.terminate() }
-        struct Reply: Decodable { var is_error: Bool?; var result: String?; var structured_output: Model?; var total_cost_usd: Double? }
-        let reply: Reply
-        do { reply = try JSONDecoder().decode(Reply.self, from: data) } catch {
-            throw Failure.claude(String(decoding: data.prefix(300), as: UTF8.self))
+        try Task.checkCancellation()
+        let ranOut = late.wait(timeout: .now()) == .success
+        late.cancel()
+        if ranOut { throw Failure.claude("it took longer than \(Int(limit / 60)) minutes.") }
+        struct Reply: Decodable { var result: String?; var structured_output: Model? }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
+            let said = [complaint, data].map { String(decoding: $0.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            if said?.contains("unknown option") == true { throw Failure.claude("Claude Code is out of date. Run `claude update` in Terminal.") }
+            throw Failure.claude(said ?? "Claude Code stopped without saying why.")
         }
         guard let model = reply.structured_output else { throw Failure.claude(reply.result.map { String($0.prefix(300)) } ?? "no answer") }
         guard !Mesher.build(model).isEmpty else { throw Failure.empty }
         return model
+    }
+
+    /// Where Claude Code is. Looks in the usual places, then asks the user's own shell (nvm, Volta, Bun...).
+    static let tool: String? = {
+        let usual = ["\(NSHomeDirectory())/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        if let found = usual.first(where: FileManager.default.isExecutableFile) { return found }
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+        p.arguments = ["-ilc", "command -v claude"]
+        p.standardInput = FileHandle.nullDevice; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if p.isRunning { p.terminate() } }
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return said.split(separator: "\n").map(String.init).last { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }
+    }()
+
+    /// Ends every job and removes their copies of photos. Call when the app quits.
+    public static func stopAll() { running.stopAll() }
+    private static let running = Jobs()
+    private final class Jobs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [Process] = []
+        private var closed = false
+        func start(_ p: Process) throws -> Bool {
+            try lock.withLock { if closed { return false }; try p.run(); all.append(p); return true }
+        }
+        func finished(_ p: Process) { lock.withLock { all.removeAll { $0 === p } } }
+        func stopAll() {
+            let left = lock.withLock { closed = true; return all }
+            for p in left {
+                p.terminate()
+                if let folder = p.currentDirectoryURL, folder.lastPathComponent.hasPrefix("pluck-") { try? FileManager.default.removeItem(at: folder) }
+            }
+        }
     }
 
     public static func shrink(_ image: CGImage, to side: Int) -> CGImage {

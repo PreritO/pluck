@@ -9,19 +9,24 @@ import SwiftUI
 @MainActor @Observable
 final class Session: NSObject {
     var hint: String? = "Open Pluck on your Mac and point at its code"
+    /// Something is stopping the camera from working well. Shown instead of the hint.
+    var trouble: String?
     var stats = ""
     var showStats = false
     /// Hides everything but the room, for filming.
     var filming = false
     var cameraDenied = false
     var anyOut = false
+    /// True until the phone has read a Mac's code.
+    var pairing = true
+    /// First launch shows how it works before asking for the camera.
+    var welcoming = !UserDefaults.standard.bool(forKey: "welcomed") && !Session.isDemo || ProcessInfo.processInfo.arguments.contains("--welcome")
 
     @ObservationIgnored private(set) var stage = Stage()
     @ObservationIgnored let visuals = Visuals()
     @ObservationIgnored weak var view: ARView?
     @ObservationIgnored private var link: PeerLink?
     @ObservationIgnored private var board: (id: UUID, size: SIMD2<Float>)?
-    @ObservationIgnored private var names: [UUID: String] = [:]
     /// Where to draw the "pull towards you" arrows, when someone is holding on but not pulling.
     var pullCue: CGPoint?
     @ObservationIgnored private var ground = Ground()
@@ -30,10 +35,13 @@ final class Session: NSObject {
     @ObservationIgnored private var raise: CGFloat = 0
     @ObservationIgnored private var lastPull: Float = -1
     @ObservationIgnored private var lastTap = 0.0
+    @ObservationIgnored private var snaps = 0
+    @ObservationIgnored private var lostAt: Double?
     @ObservationIgnored private let log = FlightLog.shared
     @ObservationIgnored private let eyes = Eyes()
     @ObservationIgnored private let thump = UIImpactFeedbackGenerator(style: .rigid)
     @ObservationIgnored private let tap = UIImpactFeedbackGenerator(style: .light)
+    @ObservationIgnored private let sounds = Sounds()
     @ObservationIgnored private var demo: Demo?
     static let isDemo = ProcessInfo.processInfo.arguments.contains("--demo") || !ARWorldTrackingConfiguration.isSupported
 
@@ -51,6 +59,17 @@ final class Session: NSObject {
         eyes.onPairing = { [weak self] code in self?.pair(with: code) }
         view.session.delegate = self
         view.session.delegateQueue = eyes.queue
+        if !welcoming { askForCamera() }
+    }
+
+    func welcomed() {
+        welcoming = false
+        guard !UserDefaults.standard.bool(forKey: "welcomed") else { return }
+        UserDefaults.standard.set(true, forKey: "welcomed")
+        askForCamera()
+    }
+
+    private func askForCamera() {
         AVCaptureDevice.requestAccess(for: .video) { ok in
             DispatchQueue.main.async { ok ? self.runCamera() : (self.cameraDenied = true) }
         }
@@ -76,28 +95,43 @@ final class Session: NSObject {
         guard link == nil else { return }
         let link = PeerLink(code: code)
         self.link = link
+        pairing = false
         hint = "Connecting to your Mac"
         link.onConnected = { [weak self] on in
             guard let self else { return }
             log.add("event", CACurrentMediaTime(), ["link": on])
-            guard !on else { return }
-            forget("Lost your Mac. Point at the code on its screen")
+            lostAt = nil
+            if on {
+                // After a dropped connection, tell the Mac what's still out here.
+                for t in stage.things.values where t.isOut && t.place != .flying { self.link?.send(.plucked(item: t.id)) }
+                return
+            }
+            // The link keeps trying by itself. Give it half a minute.
+            hint = "Lost your Mac. Trying again"
+            lostAt = CACurrentMediaTime()
+            let lost = lostAt
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+                guard let self, lostAt == lost else { return }
+                forget("Lost your Mac. Point at the code on its screen")
+            }
         }
         link.onMessage = { [weak self] in self?.heard($0) }
         link.join()
         // Wrong or stale code: forget it, so pointing at a fresh one works.
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak link] in
             guard let self, let link, self.link === link, board == nil else { return }
-            forget("Couldn't reach your Mac. Check Wi-Fi is on, then point at the code again")
+            forget("Couldn't reach your Mac. Turn on Wi-Fi, and allow Pluck in Settings > Privacy & Security > Local Network")
         }
     }
 
     private func forget(_ why: String) {
         link?.stop()
         link = nil
+        lostAt = nil
         board = nil
         stage.screen = nil
         eyes.wantsPairing = true
+        pairing = true
         hint = why
     }
 
@@ -111,7 +145,6 @@ final class Session: NSObject {
             board = (id, size)
             stage.setBoard(items.map { ($0.id, SIMD4($0.rect[0], $0.rect[1], $0.rect[2], $0.rect[3])) })
             for i in items {
-                names[i.id] = i.name
                 // Until its 3D version arrives, an item is a standing picture 40 cm tall.
                 guard !known.contains(i.id) else { continue }
                 let aspect = i.rect[2] * width / (i.rect[3] * height), side = Float(0.4)
@@ -123,7 +156,10 @@ final class Session: NSObject {
             let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
             reference.name = id.uuidString
             reference.validate { [weak self] error in
-                                self?.log.add("event", CACurrentMediaTime(), ["boardCheck": error.map { "\($0)" } ?? "good for tracking"])
+                DispatchQueue.main.async {
+                    self?.log.add("event", CACurrentMediaTime(), ["boardCheck": error.map { "\($0)" } ?? "good for tracking"])
+                    if error != nil, !Self.isDemo { self?.hint = "Your phone may struggle to spot this page. Make the Mac window bigger" }
+                }
             }
             if demo == nil { runCamera(looking: reference) }
         case .model(let id, let model):
@@ -134,6 +170,7 @@ final class Session: NSObject {
                 stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
                 log.add("event", CACurrentMediaTime(), ["model": model.name, "parts": model.parts.count])
             }
+        case .replaced: forget("Another phone took over. Point at the code to take it back")
         case .grip, .plucked, .incoming: break
         }
     }
@@ -211,19 +248,24 @@ final class Session: NSObject {
         case .gripped:
             gripStart = CACurrentMediaTime()
             thump.impactOccurred(intensity: 0.6)
+            sounds.play(.grip)
             hint = "Keep holding and pull your phone back"
         case .letGo(let id):
             link?.send(.grip(item: id, pull: -1))
             hint = "Hold on, then pull your phone back"
         case .plucked(let id):
             link?.send(.plucked(item: id))
+            sounds.play(.pluck)
             thump.impactOccurred(intensity: 1)
             if let t = stage.things[id] { visuals.burst(at: t.center) }
             hint = "Point at the floor and let go"
         case .pickedUp: thump.impactOccurred(intensity: 0.7)
-        case .placed: thump.impactOccurred(intensity: 0.8)
+        case .placed:
+            thump.impactOccurred(intensity: 0.8)
+            snaps = 0
         case .built(let id):
             thump.impactOccurred(intensity: 1)
+            sounds.play(.land)
             hint = "Walk around it. Drag to move, or drag it back to the Mac"
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
@@ -234,6 +276,7 @@ final class Session: NSObject {
             if stage.things[id]?.place == .floating { hint = "Point your phone at the floor for a moment" }
         case .threw(let id, let after):
             link?.send(.incoming(item: id, after: after))
+            sounds.play(.home)
             tap.impactOccurred()
             hint = nil
         case .landed: thump.impactOccurred(intensity: 1)
@@ -270,6 +313,9 @@ final class Session: NSObject {
         if stage.things.values.contains(where: { $0.place == .placed && (0.35...0.95).contains($0.built) }), now - lastTap > 0.075 {
             lastTap = now
             tap.impactOccurred(intensity: 0.5)
+            // Rising clicks, so it sounds like it's coming together.
+            sounds.play(.snap, rate: 0.8 + 0.06 * Float(snaps))
+            snaps += 1
         }
         let out = stage.things.values.contains { $0.isOut }
         if out != anyOut { anyOut = out }
@@ -320,6 +366,27 @@ extension Session: ARSessionDelegate {
                 self.foundScreen(transform)
             }
         }
+    }
+
+    nonisolated func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+        let trouble: String? = switch camera.trackingState {
+        case .limited(.insufficientFeatures): "Hard to see here. Turn on a light, or point at something with more detail"
+        case .limited(.excessiveMotion): "Move a little slower"
+        case .limited(.relocalizing): "Go back to where you were standing"
+        default: nil
+        }
+        DispatchQueue.main.async {
+            self.trouble = trouble
+            self.log.add("event", CACurrentMediaTime(), ["tracking": trouble ?? "good"])
+        }
+    }
+
+    nonisolated func sessionWasInterrupted(_ session: ARSession) {
+        DispatchQueue.main.async { self.trouble = "Camera paused" }
+    }
+
+    nonisolated func sessionInterruptionEnded(_ session: ARSession) {
+        DispatchQueue.main.async { self.trouble = nil }
     }
 
     nonisolated func session(_ session: ARSession, didFailWithError error: Error) {

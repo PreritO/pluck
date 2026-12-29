@@ -50,6 +50,12 @@ struct BoardView: View {
             if let window, let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
         })
         .onDrop(of: [.image, .fileURL, .url], isTargeted: $dropping) { model.drop($0) }
+        .alert("Build this in 3D with Claude?", isPresented: .init(get: { model.asking != nil }, set: { if !$0 { model.asking = nil } }), presenting: model.asking) { card in
+            Button("Build in 3D") { model.agree(to: card) }
+            Button("Not now", role: .cancel) {}
+        } message: { _ in
+            Text("This sends the photo to Anthropic through Claude Code on this Mac, and uses your own plan. It takes a few minutes. Pluck only asks once.")
+        }
         .alert("Pluck", isPresented: .init(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {} message: {
             Text(model.problem ?? "")
         }
@@ -68,7 +74,7 @@ struct CardOverlay: View {
             if let failure = card.failure {
                 HStack {
                     Text(failure).lineLimit(2)
-                    if let folder = card.folder { Button("Try again") { model.build(card, from: folder.appending(path: "photo.png")) } }
+                    Button("Try again") { model.build(card) }
                 }
                 .modifier(Pill())
             } else if let began = card.startedBuilding {
@@ -81,6 +87,10 @@ struct CardOverlay: View {
                     }
                     .modifier(Pill())
                 }
+            } else if card.waiting {
+                Text("Next in line").modifier(Pill())
+            } else if card.model == nil {
+                Button("Build in 3D") { model.build(card) }.modifier(Pill())
             }
         }
         .overlay(alignment: .topTrailing) {

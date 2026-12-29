@@ -1,0 +1,12 @@
+#!/bin/zsh
+# Makes Pluck.xcodeproj. Sourced by the other scripts, which also use PLUCK_ID.
+# Apple wants every app id to belong to one person, so yours comes from your Mac user name.
+# To choose your own, set PLUCK_ID (and PLUCK_TEAM, for signing) in a file called .pluck.
+cd "${${(%):-%x}:A:h}/.."
+[[ -f .pluck ]] && source ./.pluck
+export PLUCK_ID=${PLUCK_ID:-com.$(id -un | tr -cd 'a-zA-Z0-9-').pluck}
+need() { for t in $@; do command -v $t > /dev/null || { echo "Pluck needs $t. Install it with: brew install ${${t/ffprobe/ffmpeg}/python3/python}"; exit 1; }; done }
+xcodebuild -version > /dev/null 2>&1 || { echo "Pluck needs Xcode, from the App Store. Open it once after installing."; exit 1; }
+need xcodegen python3
+mkdir -p build
+xcodegen generate -q || exit 1

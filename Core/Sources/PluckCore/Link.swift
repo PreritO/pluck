@@ -21,6 +21,8 @@ public enum LinkMessage: Codable, Sendable, Equatable {
     case grip(item: UUID, pull: Float)
     case plucked(item: UUID)
     case incoming(item: UUID, after: Double)
+    /// Mac to phone: another phone has connected instead.
+    case replaced
 }
 
 /// Shown as a QR code on the Mac. Whoever can see the screen can connect, nobody else on the Wi-Fi can.
@@ -67,6 +69,9 @@ public struct PairingCode: Sendable, Equatable {
 public final class PeerLink: @unchecked Sendable {
     public var onMessage: ((LinkMessage) -> Void)?
     public var onConnected: ((Bool) -> Void)?
+
+    /// Called on the link's own queue when someone with the wrong key is turned away. The Mac sees this.
+    var onRefused: (() -> Void)?
 
     private let code: PairingCode
     private let queue = DispatchQueue(label: "pluck.link", qos: .userInteractive)
@@ -131,10 +136,14 @@ public final class PeerLink: @unchecked Sendable {
         nonisolated(unsafe) var wasReady = false
         new.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
+            if case .failed(.tls) = state { onRefused?() }
             switch state {
             case .ready:
                 // Only a phone with the right key gets this far, so it may replace the old one.
-                if connection !== new { connection?.cancel() }
+                if let old = connection, old !== new {
+                    old.stateUpdateHandler = nil
+                    old.send(content: try? Self.encode(.replaced), completion: .contentProcessed { _ in old.cancel() })
+                }
                 connection = new
                 wasReady = true
                 tell(true)

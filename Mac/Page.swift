@@ -52,6 +52,7 @@ struct Page {
             c.fillEllipse(in: CGRect(x: r * 0.72, y: r * 0.62, width: r * 0.34, height: r * 0.34))
             let text = x0 - margin * 2
             write("Pull\none\nout.", .systemFont(ofSize: min(text * 0.34, h * 0.17), weight: .black), ink, in: CGRect(x: margin, y: margin * 1.1, width: text, height: h * 0.6), line: 0.84)
+            write("Drop any photo here\nto add it.", .systemFont(ofSize: u * 2.1, weight: .bold), ink, in: CGRect(x: margin, y: h - margin - u * 5.4, width: text, height: u * 5.6))
             for card in cards {
                 guard let f = frames[card.id] else { continue }
                 c.saveGState()
@@ -62,7 +63,7 @@ struct Page {
                 let row = CGRect(x: f.minX, y: f.maxY + u * 0.7, width: f.width, height: label)
                 write(card.name, .systemFont(ofSize: u * 1.7, weight: .bold), ink, in: CGRect(x: row.minX, y: row.minY, width: row.width * 0.62, height: u * 2.3))
                 if let s = card.size {
-                    let t = String(format: "%.2f × %.2f m", max(s.x, s.z), s.y), font = NSFont.systemFont(ofSize: u * 1.5, weight: .medium)
+                    let t = Self.label(max(s.x, s.z), s.y, guess: card.folder != nil), font = NSFont.systemFont(ofSize: u * 1.5, weight: .medium)
                     let tw = (t as NSString).size(withAttributes: [.font: font]).width
                     write(t, font, ink.withAlphaComponent(0.6), in: CGRect(x: row.maxX - tw, y: row.minY + u * 0.2, width: tw + 4, height: u * 2.3))
                 }
@@ -71,6 +72,14 @@ struct Page {
         let objects = layer { c in for card in cards { if let f = frames[card.id] { c.draw(card.cutout.object, in: up(f)) } } }
         guard let empty, let objects else { return nil }
         return Page(empty: empty, objects: objects, rects: frames.mapValues { CGRect(x: $0.minX / w, y: $0.minY / h, width: $0.width / w, height: $0.height / h) })
+    }
+
+    /// Sizes of your photos are Claude's estimate, so they're rounded and say so.
+    static func label(_ w: Float, _ h: Float, guess: Bool) -> String {
+        guard guess else { return String(format: "%.2f × %.2f m", w, h) }
+        let step: Float = max(w, h) < 0.3 ? 1 : 5
+        func cm(_ v: Float) -> Int { Int(max((v * 100 / step).rounded() * step, step)) }
+        return "about \(cm(w)) × \(cm(h)) cm"
     }
 
     var whole: CGImage? {

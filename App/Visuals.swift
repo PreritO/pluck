@@ -70,6 +70,7 @@ final class Visuals {
     }
 
     func update(_ stage: Stage, target: SIMD3<Float>?, now: Double, dt: Float) {
+        for (id, s) in solids where stage.things[id] == nil { s.root.removeFromParent(); solids[id] = nil }
         for (id, t) in stage.things { solids[id]?.update(t, screen: stage.screen) }
         let breathe = 0.5 + 0.5 * Float(sin(now * 2.6))
         for (id, o) in outlines {

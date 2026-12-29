@@ -13,10 +13,13 @@ public struct Mesh: Sendable {
 public enum Mesher {
     public struct Piece: Sendable { public var name: String; public var material: String; public var mesh: Mesh }
 
+    static let maxTriangles = 300_000
+
     /// One piece per part, copies included, already in place.
     public static func build(_ model: Model) -> [Piece] {
-        model.parts.prefix(300).compactMap { part in
-            guard var soup = surface(part), !soup.isEmpty else { return nil }
+        var left = maxTriangles
+        return model.parts.prefix(300).compactMap { part in
+            guard left > 0, var soup = surface(part), !soup.isEmpty else { return nil }
             let place = placement(part)
             soup = soup.map { t in Tri(place(t.a), place(t.b), place(t.c)) }
             var all = soup
@@ -24,6 +27,9 @@ public enum Mesher {
             if axes.contains("x") { all += all.map { $0.flipped(SIMD3(-1, 1, 1)) } }
             if axes.contains("z") { all += all.map { $0.flipped(SIMD3(1, 1, -1)) } }
             all = all.filter { $0.isSane }
+            // A few numbers can describe millions of triangles, so the whole object has a budget.
+            guard all.count <= left else { left = 0; return nil }
+            left -= all.count
             return all.isEmpty ? nil : Piece(name: part.name, material: part.material, mesh: finish(all))
         }
     }
@@ -264,7 +270,7 @@ public enum Mesher {
             let own = simd_normalize(faces[i])
             for p in [t.a, t.b, t.c] {
                 var n = SIMD3<Float>.zero
-                for j in around[key(p)]! where simd_dot(simd_normalize(faces[j]), own) > 0.76 { n += faces[j] }
+                for j in around[key(p)]!.prefix(160) where simd_dot(simd_normalize(faces[j]), own) > 0.76 { n += faces[j] }
                 m.positions.append(p)
                 m.normals.append(simd_length(n) > 0 ? simd_normalize(n) : own)
                 let a = simd_abs(own)

@@ -62,7 +62,7 @@ public enum Studio {
     }
 
     /// A soft studio: bright overhead, darker floor.
-    private static func sky() -> CGImage {
+    public static func sky() -> CGImage {
         let c = CGContext(data: nil, width: 256, height: 128, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         let g = CGGradient(colorsSpace: c.colorSpace, colors: [CGColor(gray: 0.35, alpha: 1), CGColor(gray: 0.62, alpha: 1), CGColor(gray: 1, alpha: 1)] as CFArray, locations: [0, 0.5, 1])!

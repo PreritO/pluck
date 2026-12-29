@@ -6,3 +6,4 @@ clips/*
 !clips/.gitkeep
 logs/
 .swiftpm/
+.pluck

@@ -206,3 +206,16 @@ struct Room {
     let walled = g.landing(Ray(origin: SIMD3(0, 1.4, 0), direction: SIMD3(0, 0, -1)), hits: [], big: true, wall: 2)!
     #expect(abs(walled.z + 1.6) < 0.001)
 }
+
+@Test func somethingRemovedFromThePageDisappearsWhenSentHome() {
+    for found in [true, false] {
+        var r = Room()
+        r.placeOnFloor()
+        r.stage.setBoard([(r.lamp, SIMD4(0.6, 0.25, 0.3, 0.45))])
+        if found { r.stage.screen = r.screen }
+        #expect(r.c.place == .placed)
+        _ = r.stage.sendHome(r.chair, time: r.now)
+        r.run(2)
+        #expect(r.stage.things[r.chair] == nil && r.stage.things[r.lamp] != nil)
+    }
+}

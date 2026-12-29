@@ -19,6 +19,7 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             StageView(model: model).ignoresSafeArea()
+            if model.pairing, !model.welcoming { CodeFrame().allowsHitTesting(false) }
             if let p = model.pullCue, !model.filming {
                 PullCue().position(x: p.x, y: max(p.y - 150, 130)).ignoresSafeArea().allowsHitTesting(false)
             }
@@ -27,7 +28,7 @@ struct ContentView: View {
                     Text(model.stats).font(.caption.monospaced()).padding(8)
                         .background(.black.opacity(0.6), in: .rect(cornerRadius: 8))
                 }
-                if let hint = model.hint, !model.filming {
+                if let hint = model.trouble ?? model.hint, !model.filming {
                     Text(hint).font(.headline).multilineTextAlignment(.center)
                         .padding(.horizontal, 18).padding(.vertical, 11)
                         .background(.ultraThinMaterial, in: .capsule)
@@ -41,6 +42,7 @@ struct ContentView: View {
                     }
                     Spacer()
                     Menu {
+                        Button("How it works", systemImage: "questionmark.circle") { model.welcoming = true }
                         Toggle("Hide hints for filming", isOn: $model.filming)
                         Toggle("Show stats", isOn: $model.showStats)
                     } label: { RoundIcon(name: "ellipsis").opacity(model.filming ? 0.02 : 1) }
@@ -48,8 +50,11 @@ struct ContentView: View {
                 }
                 .padding(20)
             }
-            .animation(.easeInOut(duration: 0.25), value: model.hint)
+            .animation(.easeInOut(duration: 0.25), value: model.trouble ?? model.hint)
+            .opacity(model.welcoming ? 0 : 1)
+            if model.welcoming { Welcome { model.welcomed() }.transition(.move(edge: .bottom).combined(with: .opacity)) }
         }
+        .animation(.spring(duration: 0.5), value: model.welcoming)
         .alert("Camera is off for Pluck", isPresented: $model.cameraDenied) {
             Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             Button("Not now", role: .cancel) {}

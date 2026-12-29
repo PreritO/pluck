@@ -5,6 +5,7 @@ import PluckCore
 let args = CommandLine.arguments
 guard args.count > 2 else { print("usage: pluck3d <photo> <folder> [rounds] [effort]"); exit(2) }
 if args[1] == "--design" {
+    guard args.count > 3 else { print("usage: pluck3d --design <words> <folder>"); exit(2) }
     let folder = URL(fileURLWithPath: args[3])
     let m = try await Maker().design(args[2], workspace: folder)
     try JSONEncoder().encode(m).write(to: folder.appending(path: "final.json"))

@@ -14,6 +14,8 @@ final class Card: Identifiable {
     private(set) var size: SIMD3<Float>?
     var startedBuilding: Date?
     var failure: String?
+    /// In line behind another build.
+    var waiting = false
     /// Set for photos the user added; our own pieces have none.
     @ObservationIgnored var folder: URL?
     @ObservationIgnored var work: Task<Void, Never>?
@@ -54,6 +56,12 @@ final class Board {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private let link: PeerLink
     @ObservationIgnored private var pending: DispatchWorkItem?
+    /// The card we're asking permission to send to Claude.
+    var asking: Card?
+    @ObservationIgnored private var line: [Card] = []
+    @ObservationIgnored private var building: Card?
+    /// The labels changed while something was out, so the page needs drawing again.
+    @ObservationIgnored private var stale = false
 
     init() {
         var code = PairingCode()
@@ -67,12 +75,28 @@ final class Board {
         link.onConnected = { [weak self] on in
             guard let self else { return }
             connected = on
-            showCode = !on
-            if on { schedule() } else { for c in cards where c.isOut || c.pull > 0 { putBack(c) } }
+            if on {
+                // Maybe a different phone. One that's only reconnecting says what it still has out.
+                showCode = false
+                for c in cards { putBack(c) }
+                schedule()
+            } else {
+                // Phones drop off for a second or two all the time. Wait before covering the page.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, !connected else { return }
+                    showCode = true
+                    for c in cards { putBack(c) }
+                }
+            }
         }
         link.onMessage = { [weak self] in self?.heard($0) }
         link.host()
         Task { await load() }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in Maker.stopAll() }
+        // Another display has another real size.
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.schedule() }
+        }
     }
 
     // MARK: Phone
@@ -93,7 +117,7 @@ final class Board {
                 self?.putBack(c)
                 c.splashAt = .now
             }
-        case .board, .model: break
+        case .board, .model, .replaced: break
         }
     }
 
@@ -102,6 +126,13 @@ final class Board {
         guard c.isOut else { return }
         c.isOut = false
         c.movedAt = .now
+        if stale { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.redrawLabels() } }
+    }
+
+    /// Labels are part of the page, so they only change when nothing is in the air.
+    private func redrawLabels() {
+        stale = cards.contains { $0.isOut || $0.pull > 0 }
+        if !stale { layOut() }
     }
 
     /// Resizing fires constantly, so wait for it to settle before telling the phone.
@@ -144,26 +175,27 @@ final class Board {
         let saved = ((try? files.contentsOfDirectory(at: Self.library, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)) ?? []).sorted { made($0) > made($1) }
         for folder in saved.prefix(Self.most) {
             let photo = folder.appending(path: "photo.png")
-            guard let cutout = await Task.detached(operation: { Self.image(at: photo).flatMap { Cutout.from($0) } }).value else { continue }
+            guard let cutout = await Task.detached(operation: { Self.image(CGImageSourceCreateWithURL(photo as CFURL, nil)).flatMap { Cutout.from($0) } }).value else { continue }
             let c = Card(id: UUID(uuidString: folder.lastPathComponent) ?? UUID(), name: "Your photo", cutout: cutout)
             c.folder = folder
             if let m = try? JSONDecoder().decode(Model.self, from: Data(contentsOf: folder.appending(path: "model.json"))) {
                 c.name = m.name
                 c.set(m, size: await Card.measure(m))
-            } else { build(c, from: photo) }
+            }
             cards.append(c)
         }
         let ours: [(String, String, SIMD3<Double>)] = [
             ("chair", "Lounge chair", SIMD3(0.49, 0.60, 0.53)), ("tv", "Television", SIMD3(0.20, 0.42, 0.47)),
             ("lamp", "Arc lamp", SIMD3(0.72, 0.33, 0.22)), ("scooter", "Scooter", SIMD3(0.88, 0.66, 0.27)),
         ]
-        for (file, name, color) in ours where cards.count < 4 {
+        for (i, (file, name, color)) in ours.enumerated() where cards.count < 4 {
             guard let url = Bundle.main.url(forResource: file, withExtension: "json"), let data = try? Data(contentsOf: url),
                   var m = try? JSONDecoder().decode(Model.self, from: data) else { continue }
             m.camera = .init(yaw: 32, pitch: 12)
             let model = m
             guard let cutout = await Task.detached(operation: { Cutout.from(model, backdrop: color) }).value else { continue }
-            let c = Card(name: name, cutout: cutout)
+            // Always the same id, so a phone still knows its chair after this app restarts.
+            let c = Card(id: UUID(uuidString: "504C5543-4B00-4000-8000-00000000000\(i)")!, name: name, cutout: cutout)
             c.set(m, size: await Card.measure(m))
             cards.append(c)
         }
@@ -171,30 +203,74 @@ final class Board {
         loaded = true
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "--add"), args.count > i + 1 { open(URL(fileURLWithPath: args[i + 1])) }
+        if let i = args.firstIndex(of: "--add"), args.count > i + 1 { agreed = true; open(URL(fileURLWithPath: args[i + 1])) }
         #endif
     }
 
-    nonisolated static func image(at url: URL) -> CGImage? { NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
-
-    func add(_ image: CGImage) {
-        guard let cutout = Cutout.from(image) else { problem = "Couldn't read that picture."; return }
-        let c = Card(name: "Your photo", cutout: cutout)
-        let folder = Self.library.appending(path: c.id.uuidString, directoryHint: .isDirectory), photo = folder.appending(path: "photo.png")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Studio.save(Maker.shrink(image, to: 1600), to: photo)
-        } catch { problem = "Couldn't save that picture: \(error.localizedDescription)"; return }
-        c.folder = folder
-        cards.insert(c, at: 0)
-        // Make room by taking our own pieces off first. Never one that's out in the room.
-        while cards.count > Self.most, let i = cards.lastIndex(where: { $0.folder == nil && !$0.isOut }) ?? cards.lastIndex(where: { !$0.isOut && $0.id != c.id }) { cards.remove(at: i) }
-        layOut()
-        build(c, from: photo)
+    /// Reads a picture at a sensible size, however big the file is.
+    nonisolated static func image(_ source: CGImageSource?) -> CGImage? {
+        guard let source else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                               kCGImageSourceThumbnailMaxPixelSize: 1600] as CFDictionary)
     }
 
-    func build(_ c: Card, from photo: URL) {
+    private func add(_ read: @escaping @Sendable () -> CGImage?) {
+        // Our own pieces make room. Yours, and anything out in the room, stay.
+        if cards.count >= Self.most, !cards.contains(where: { $0.folder == nil && !$0.isOut }) {
+            problem = "The page holds \(Self.most) things. Hover over one and click ✕ to make room."
+            return
+        }
+        let id = UUID(), folder = Self.library.appending(path: id.uuidString, directoryHint: .isDirectory), photo = folder.appending(path: "photo.png")
+        Task {
+            let made: Result<Cutout, Error>? = await Task.detached {
+                guard let image = read(), let cutout = Cutout.from(image) else { return nil }
+                return Result {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Studio.save(Maker.shrink(image, to: 1600), to: photo)
+                    return cutout
+                }
+            }.value
+            switch made {
+            case nil: problem = "Couldn't read that as a picture."
+            case .failure(let e): problem = "Couldn't save that picture: \(e.localizedDescription)"
+            case .success(let cutout):
+                let c = Card(id: id, name: "Your photo", cutout: cutout)
+                c.folder = folder
+                cards.insert(c, at: 0)
+                while cards.count > Self.most, let i = cards.lastIndex(where: { $0.folder == nil && !$0.isOut }) { cards.remove(at: i) }
+                layOut()
+                build(c)
+            }
+        }
+    }
+
+    // MARK: Building with Claude
+
+    /// The user has said yes, once, to sending photos to Claude.
+    @ObservationIgnored private var agreed = UserDefaults.standard.bool(forKey: "agreed")
+
+    /// Joins the line. One runs at a time, so a pile of photos can't burn through someone's plan at once.
+    func build(_ c: Card) {
+        guard c.folder != nil, building !== c, !line.contains(where: { $0 === c }) else { return }
+        guard agreed else { asking = c; return }
         c.failure = nil
+        c.waiting = true
+        line.append(c)
+        next()
+    }
+
+    func agree(to c: Card) {
+        agreed = true
+        UserDefaults.standard.set(true, forKey: "agreed")
+        build(c)
+    }
+
+    private func next() {
+        guard building == nil, !line.isEmpty else { return }
+        let c = line.removeFirst()
+        guard let photo = c.folder?.appending(path: "photo.png") else { return next() }
+        building = c
+        c.waiting = false
         c.startedBuilding = .now
         c.work = Task { [weak self] in
             do {
@@ -203,6 +279,8 @@ final class Board {
                 }
             } catch { if !Task.isCancelled, c.model == nil { c.failure = error.localizedDescription } }
             c.startedBuilding = nil
+            self?.building = nil
+            self?.next()
         }
     }
 
@@ -212,12 +290,12 @@ final class Board {
         c.name = m.name
         if let folder = c.folder { try? JSONEncoder().encode(m).write(to: folder.appending(path: "model.json")) }
         link.send(.model(item: c.id, model: m))
-        // The label under the picture is part of the page, so leave it until nothing is in the air.
-        if !cards.contains(where: { $0.isOut || $0.pull > 0 }) { layOut() }
+        redrawLabels()
     }
 
     func remove(_ c: Card) {
         c.work?.cancel()
+        line.removeAll { $0 === c }
         cards.removeAll { $0 === c }
         if let folder = c.folder { try? FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
         layOut()
@@ -232,18 +310,17 @@ final class Board {
     }
 
     func open(_ url: URL) {
-        guard let image = Self.image(at: url) else { problem = "Couldn't open that file as a picture."; return }
-        add(image)
+        add { Self.image(CGImageSourceCreateWithURL(url as CFURL, nil)) }
     }
 
     func paste() {
         let board = NSPasteboard.general
         if let url = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first { return open(url) }
-        guard let image = NSImage(pasteboard: board)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        guard let data = board.data(forType: .png) ?? board.data(forType: .tiff) else {
             problem = "There's no picture on the clipboard. Right-click one and choose Copy Image."
             return
         }
-        add(image)
+        add { Self.image(CGImageSourceCreateWithData(data as CFData, nil)) }
     }
 
     func drop(_ providers: [NSItemProvider]) -> Bool {
@@ -251,7 +328,7 @@ final class Board {
         if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
                 DispatchQueue.main.async {
-                    if let data, let image = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) { self.add(image) }
+                    if let data { self.add { Self.image(CGImageSourceCreateWithData(data as CFData, nil)) } }
                     else { self.problem = "Couldn't read that picture." }
                 }
             }

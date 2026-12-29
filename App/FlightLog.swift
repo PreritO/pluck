@@ -1,8 +1,8 @@
 import Foundation
 import PluckCore
 
-/// Saves what the tracking saw and did, as numbers with no pictures, so a bad session can be studied
-/// on the Mac. One file per launch in Documents/logs; the newest five are kept.
+/// Saves what the tracking saw and did, so a bad session can be studied on the Mac: phone movement, and
+/// the names of things pulled out. No pictures, and nothing leaves the phone unless `bin/pull-logs` copies it. One file per launch in Documents/logs; the newest five are kept.
 final class FlightLog: @unchecked Sendable {
     static let shared = FlightLog()
     private let queue = DispatchQueue(label: "pluck.log", qos: .utility)

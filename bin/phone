@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds Pluck and installs it on the connected iPhone. Release build, so drawing runs at full speed.
 set -eu
-cd "${0:A:h}/.."
+source "${0:A:h}/generate"
 device=$(bin/device)
 team=${PLUCK_TEAM:-$(python3 - <<'P'
 import re, subprocess, datetime
@@ -16,11 +16,9 @@ print(best[1] if best else "")
 P
 )}
 [[ -n $team ]] || { echo "No valid signing certificate. Open Xcode > Settings > Accounts and sign in."; exit 1; }
-xcodegen generate -q
-mkdir -p build
 xcodebuild -project Pluck.xcodeproj -scheme Pluck -configuration Release -destination "id=$device" -derivedDataPath build/phone \
   -allowProvisioningUpdates DEVELOPMENT_TEAM=$team build > build/phone.log 2>&1 \
   || { grep -E 'error:' build/phone.log | sort -u; exit 1; }
 xcrun devicectl device install app --device "$device" build/phone/Build/Products/Release-iphoneos/Pluck.app
-xcrun devicectl device process launch --terminate-existing --device "$device" com.preritoberai.pluck > build/launch.log 2>&1 \
+xcrun devicectl device process launch --terminate-existing --device "$device" $PLUCK_ID > build/launch.log 2>&1 \
   && echo "Installed and opened." || echo "Installed, but could not open it (is the phone locked?). Details: build/launch.log"

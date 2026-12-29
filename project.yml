@@ -1,6 +1,5 @@
 name: Pluck
 options:
-  bundleIdPrefix: com.preritoberai
   createIntermediateGroups: true
 packages:
   PluckCore: { path: Core }
@@ -19,13 +18,14 @@ targets:
     dependencies: [{ package: PluckCore }]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.preritoberai.pluck
+        PRODUCT_BUNDLE_IDENTIFIER: ${PLUCK_ID}
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: build/Pluck-Info.plist
       properties:
         CFBundleDisplayName: Pluck
-        UILaunchScreen: { UIColorName: "" }
+        UILaunchScreen: { UIColorName: Launch }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIStatusBarHidden: true
         NSCameraUsageDescription: Pluck uses the camera to see your laptop and your room. The picture never leaves this phone.
@@ -40,9 +40,10 @@ targets:
     dependencies: [{ package: PluckCore }]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.preritoberai.pluck.mac
+        PRODUCT_BUNDLE_IDENTIFIER: ${PLUCK_ID}.mac
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: build/PluckMac-Info.plist
       properties:

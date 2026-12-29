@@ -1,9 +1,7 @@
 #!/bin/zsh
 # Tests and both app builds, side by side. Run before calling anything done.
 set -u
-cd "${0:A:h}/.."
-xcodegen generate -q || exit 1
-mkdir -p build
+source "${0:A:h}/generate"
 swift test --package-path Core > build/tests.log 2>&1 & t=$!
 xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 & m=$!
 xcodebuild -project Pluck.xcodeproj -scheme Pluck -destination 'generic/platform=iOS' \

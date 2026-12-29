@@ -47,3 +47,10 @@ private func volume(_ m: Mesh) -> Float {
     #expect(pieces.map(\.name) == ["ok"])
     #expect(pieces[0].mesh.normals.allSatisfy { abs(simd_length($0) - 1) < 1e-3 })
 }
+
+@Test(.timeLimit(.minutes(1))) func aSmallMessageCannotBecomeMillionsOfTriangles() {
+    let ring = (0..<400).map { [0.2 + 0.1 * sin(Float($0)), Float($0) * 0.004] }
+    let bomb = Model.Part(name: "bomb", shape: .lathe, material: "m", mirror: "xz", points: ring)
+    let m = Model(name: "Bomb", materials: ["m": .init(color: "#ffffff")], parts: Array(repeating: bomb, count: 300), camera: nil)
+    #expect(Mesher.build(m).reduce(0) { $0 + $1.mesh.indices.count / 3 } <= Mesher.maxTriangles)
+}

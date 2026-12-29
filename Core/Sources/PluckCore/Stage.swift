@@ -116,9 +116,14 @@ public struct Stage: Sendable {
 
     public init() {}
 
+    private var listed: Set<UUID> = []
+    /// Something removed from the page while it was in the room has nowhere to go back to, so it just goes.
+    private mutating func settle(_ id: UUID) { if !listed.contains(id) { things[id] = nil; if active == id { active = nil } } }
+
     /// Matches the laptop's current board. Things already in the room stay there.
     public mutating func setBoard(_ board: [(id: UUID, rect: SIMD4<Float>)]) {
         let ids = Set(board.map(\.id))
+        listed = ids
         for (id, t) in things where !ids.contains(id) && !t.isOut { things[id] = nil; if active == id { active = nil } }
         for b in board { things[b.id, default: Thing(id: b.id, rect: b.rect)].rect = b.rect }
         screen = nil
@@ -236,7 +241,7 @@ public struct Stage: Sendable {
 
     public mutating func sendHome(_ id: UUID, time: Double) -> Effect? {
         guard var t = things[id], t.isOut, t.place != .flying, active != id else { return nil }
-        guard let screen else { t.place = .onScreen; t.lift = 0; things[id] = t; return .landed(id) }
+        guard let screen else { t.place = .onScreen; t.lift = 0; things[id] = t; settle(id); return .landed(id) }
         let length = Double((simd_distance(t.center, screen.world(t.home)) / 2.2).clamped(0.22, 0.5))
         t.flight = (t.center, t.scale, t.orientation, time, length)
         t.place = .flying
@@ -340,6 +345,7 @@ public struct Stage: Sendable {
                 if p >= 1 { rest(&t, on: screen); t.place = .onScreen; t.flight = nil; effects.append(.landed(id)) }
             }
             things[id] = t
+            if t.place == .onScreen { settle(id) }
         }
         return effects
     }

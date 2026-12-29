@@ -1,0 +1,22 @@
+#!/bin/zsh
+# Renders the demo film to build/pluck.mp4 (1080x1350, 60 fps). Needs ffmpeg and python3 with numpy.
+set -eu
+source "${0:A:h}/generate"
+need ffmpeg
+xcodebuild -project Pluck.xcodeproj -scheme PluckMac -derivedDataPath build/mac build > build/mac.log 2>&1 || { grep -E 'error:' build/mac.log | sort -u; exit 1; }
+# Its own copy, so the app can be rebuilt while the film renders.
+rm -rf build/film; mkdir -p build/film/frames
+cp -R build/mac/Build/Products/Debug/PluckMac.app build/film/
+app=build/film/PluckMac.app/Contents/MacOS/PluckMac
+jobs=()
+for part in "0 4.5" "4.5 9.3" "9.3 13" "13 16.6" "16.6 19.6" "19.6 23.5"; do
+  $app --film $PWD/build/film/frames ${=part} > build/film/log-${part%% *}.txt 2>&1 & jobs+=$!
+done
+# Quick pass over the story alone, for the times things happen.
+$app --film $PWD/build/film/events 99 100 > /dev/null 2>&1 & jobs+=$!
+for j in $jobs; do wait $j; done
+[[ $(ls build/film/frames/*.jpg | wc -l) -eq 1410 ]] || { echo "Some frames are missing."; exit 1; }
+python3 art/score.py build/film/events/events.txt build/film/score.wav
+ffmpeg -v error -y -framerate 60 -i build/film/frames/f%05d.jpg -i build/film/score.wav -c:v libx264 -preset slow -crf 17 -pix_fmt yuv420p \
+  -color_primaries bt709 -color_trc bt709 -colorspace bt709 -vf "scale=out_color_matrix=bt709:out_range=tv" -c:a aac -b:a 256k -movflags +faststart -shortest build/pluck.mp4
+echo "build/pluck.mp4"

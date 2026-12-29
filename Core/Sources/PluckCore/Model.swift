@@ -23,6 +23,9 @@ public struct Model: Codable, Sendable, Equatable {
         public var roughness: Float?
         public var metallic: Float?
         public var pattern: Pattern?
+        public init(color: String, roughness: Float? = nil, metallic: Float? = nil, pattern: Pattern? = nil) {
+            self.color = color; self.roughness = roughness; self.metallic = metallic; self.pattern = pattern
+        }
     }
 
     public struct Part: Codable, Sendable, Equatable {

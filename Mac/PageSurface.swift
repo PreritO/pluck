@@ -19,6 +19,10 @@ struct PageSurface: NSViewRepresentable {
             let painter = context.coordinator
             Task { while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }; painter.saveFrames(to: URL(fileURLWithPath: args[i + 1])); exit(0) }
         }
+        if let i = args.firstIndex(of: "--film"), args.count > i + 3, let from = Double(args[i + 2]), let to = Double(args[i + 3]) {
+            let painter = context.coordinator
+            Task { while !model.loaded { try? await Task.sleep(for: .milliseconds(100)) }; Film(model.cards, painter)?.shoot(into: URL(fileURLWithPath: args[i + 1]), from: from, to: to); exit(0) }
+        }
         #endif
         return v
     }
@@ -71,7 +75,7 @@ struct PageSurface: NSViewRepresentable {
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
 
-        private static func vector(_ r: CGRect) -> SIMD4<Float> { SIMD4(Float(r.minX), Float(r.minY), Float(r.width), Float(r.height)) }
+        static func vector(_ r: CGRect) -> SIMD4<Float> { SIMD4(Float(r.minX), Float(r.minY), Float(r.width), Float(r.height)) }
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
@@ -91,30 +95,37 @@ struct PageSurface: NSViewRepresentable {
         }
 
         #if DEBUG
+        /// The page with its effects, as a picture. For checks and the demo film.
+        func picture(_ p: Page, _ spots: [Spot], width: Int = 1360, height: Int = 850) -> CGImage? {
+            guard let device, let queue else { return nil }
+            load(p)
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            let pass = MTLRenderPassDescriptor()
+            guard let target = device.makeTexture(descriptor: d), let buffer = queue.makeCommandBuffer() else { return nil }
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            guard let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+            paint(e, spots, aspect: Float(width) / Float(height))
+            e.endEncoding()
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            guard let ci = CIImage(mtlTexture: target, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!]) else { return nil }
+            let upright = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(height)))
+            return Self.context.createCGImage(upright, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        }
+        private static let context = CIContext()
+
         /// Saves the page and the effects as pictures, so they can be checked without a phone.
         func saveFrames(to folder: URL) {
-            guard let p = Page.draw(model.cards, size: CGSize(width: 1360, height: 850)), let device, let queue else { return }
-            load(p)
+            guard let p = Page.draw(model.cards, size: CGSize(width: 1360, height: 850)) else { return }
             let looks: [(String, Float, Float, Float)] = [("rest", 0, 0, -1), ("pull", 0, 0.9, -1), ("leaving", 0.5, 0, 0.08), ("gone", 1, 0, 0.5), ("back", 0, 0, 0.12)]
             for (name, out, pull, ring) in looks {
-                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1360, height: 850, mipmapped: false)
-                d.usage = [.renderTarget, .shaderRead]
-                let pass = MTLRenderPassDescriptor()
-                guard let target = device.makeTexture(descriptor: d), let buffer = queue.makeCommandBuffer() else { return }
-                pass.colorAttachments[0].texture = target
-                pass.colorAttachments[0].loadAction = .clear
-                pass.colorAttachments[0].storeAction = .store
-                guard let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
                 let spots = model.cards.enumerated().map { i, c in
                     i == 0 ? Spot(rect: Self.vector(p.rects[c.id]!), out: out, pull: pull, ring: ring, used: 1) : Spot(rect: Self.vector(p.rects[c.id]!), used: 1)
                 }
-                paint(e, spots, aspect: 1.6)
-                e.endEncoding()
-                buffer.commit()
-                buffer.waitUntilCompleted()
-                guard let ci = CIImage(mtlTexture: target, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!]) else { return }
-                let upright = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -850))
-                try? CIContext().writePNGRepresentation(of: upright, to: folder.appending(path: "page-\(name).png"), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                if let picture = picture(p, spots) { try? Studio.save(picture, to: folder.appending(path: "page-\(name).png")) }
             }
         }
         #endif
