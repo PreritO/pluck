@@ -5,31 +5,33 @@ import PluckCore
 import RealityKit
 import SwiftUI
 
-/// Ties together the camera, the hand, the rules in `Stage`, and the Mac.
+/// Ties together the camera, the thumb, the rules in `Stage`, and the Mac.
 @MainActor @Observable
 final class Session: NSObject {
-    var hint: String? = "Hold up your hand"
+    var hint: String? = "Open Pluck on your Mac and point at its code"
     var stats = ""
     var showStats = false
+    /// Hides everything but the room, for filming.
+    var filming = false
     var cameraDenied = false
-    let recorder = ClipRecorder()
+    var anyOut = false
 
-    @ObservationIgnored private(set) var stage = Stage(floatingAt: SIMD3(0, 0, -0.4))
-    @ObservationIgnored private var detector = PinchDetector()
-    @ObservationIgnored private var link: PeerLink?
-    @ObservationIgnored private var photo: (id: UUID, size: SIMD2<Float>)?
-    @ObservationIgnored private var placed = false
-    @ObservationIgnored private var lastHand = 0.0
-    @ObservationIgnored private var everHeld = false
-    @ObservationIgnored private var readTimes: [Double] = []
-    @ObservationIgnored private var lag = 0.0
-    @ObservationIgnored private var lidarUsed = false
+    @ObservationIgnored private(set) var stage = Stage()
     @ObservationIgnored let visuals = Visuals()
     @ObservationIgnored weak var view: ARView?
+    @ObservationIgnored private var link: PeerLink?
+    @ObservationIgnored private var board: (id: UUID, size: SIMD2<Float>)?
+    @ObservationIgnored private var names: [UUID: String] = [:]
+    @ObservationIgnored private var thumb: CGPoint?
+    @ObservationIgnored private var raise: CGFloat = 0
+    @ObservationIgnored private var lastPull: Float = -1
+    @ObservationIgnored private var lastTap = 0.0
     @ObservationIgnored private let log = FlightLog.shared
     @ObservationIgnored private let eyes = Eyes()
-    @ObservationIgnored private let haptics = UIImpactFeedbackGenerator(style: .rigid)
+    @ObservationIgnored private let thump = UIImpactFeedbackGenerator(style: .rigid)
+    @ObservationIgnored private let tap = UIImpactFeedbackGenerator(style: .light)
     @ObservationIgnored private var demo: Demo?
+    static let isDemo = ProcessInfo.processInfo.arguments.contains("--demo") || !ARWorldTrackingConfiguration.isSupported
 
     // MARK: Start
 
@@ -37,22 +39,12 @@ final class Session: NSObject {
         self.view = view
         view.scene.addAnchor(visuals.root)
         Task { await visuals.prepare() }
-        haptics.prepare()
-        var info = utsname()
-        uname(&info)
-        log.add("event", CACurrentMediaTime(), [
-            "phone": withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
-            "lidarPhone": ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth),
-            "occlusionAndDepth": ARWorldTrackingConfiguration.supportsFrameSemantics([.personSegmentationWithDepth, .sceneDepth]),
-        ])
         UIApplication.shared.isIdleTimerDisabled = true
-        if ProcessInfo.processInfo.arguments.contains("--demo") || !ARWorldTrackingConfiguration.isSupported {
+        if Self.isDemo {
             demo = Demo(session: self, view: view)
             return
         }
-        eyes.onLook = { [weak self] look in self?.took(look) }
         eyes.onPairing = { [weak self] code in self?.pair(with: code) }
-        eyes.onFrame = { [recorder] buffer, time in recorder.append(buffer, time: time) }
         view.session.delegate = self
         view.session.delegateQueue = eyes.queue
         AVCaptureDevice.requestAccess(for: .video) { ok in
@@ -62,13 +54,11 @@ final class Session: NSObject {
 
     private func runCamera(looking image: ARReferenceImage? = nil) {
         let c = ARWorldTrackingConfiguration()
-        c.environmentTexturing = .none
-        // The phone hides the photo behind your fingers when they're in front of it.
-        let both: ARConfiguration.FrameSemantics = [.personSegmentationWithDepth, .sceneDepth]
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(both) { c.frameSemantics = both }
-        else if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
-            c.frameSemantics = .personSegmentationWithDepth
-        }
+        c.planeDetection = [.horizontal]
+        // Reflections of the real room on chrome and leather.
+        c.environmentTexturing = .automatic
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) { c.sceneReconstruction = .mesh }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) { c.frameSemantics = .personSegmentationWithDepth }
         if let image {
             c.detectionImages = [image]
             c.maximumNumberOfTrackedImages = 1
@@ -84,117 +74,163 @@ final class Session: NSObject {
         self.link = link
         hint = "Connecting to your Mac"
         link.onConnected = { [weak self] on in
-            self?.log.add("event", CACurrentMediaTime(), ["link": on])
-            guard let self, !on else { return }
-            photo = nil
-            stage = Stage(floatingAt: inFront())
-            visuals.showOrb()
-            eyes.wantsPairing = true
-            self.link?.stop()
-            self.link = nil
-            hint = "Lost your Mac. Point at the code on its screen"
+            guard let self else { return }
+            log.add("event", CACurrentMediaTime(), ["link": on])
+            guard !on else { return }
+            forget("Lost your Mac. Point at the code on its screen")
         }
         link.onMessage = { [weak self] in self?.heard($0) }
         link.join()
         // Wrong or stale code: forget it, so pointing at a fresh one works.
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak link] in
-            guard let self, let link, self.link === link, photo == nil else { return }
-            link.stop()
-            self.link = nil
-            eyes.wantsPairing = true
-            hint = "Couldn't reach your Mac. Check Wi-Fi is on, then point at the code again"
+            guard let self, let link, self.link === link, board == nil else { return }
+            forget("Couldn't reach your Mac. Check Wi-Fi is on, then point at the code again")
         }
+    }
+
+    private func forget(_ why: String) {
+        link?.stop()
+        link = nil
+        board = nil
+        stage.screen = nil
+        eyes.wantsPairing = true
+        hint = why
     }
 
     private func heard(_ message: LinkMessage) {
-        guard case .photo(let id, let jpeg, let width, let height) = message,
-              let image = UIImage(data: jpeg)?.cgImage, width > 0.03, height > 0.03 else { return }
-        photo = (id, SIMD2(width, height))
-        stage = Stage()
-        visuals.showPhoto(image, size: SIMD2(width, height))
-        hint = "Point at the photo on your Mac"
-        guard demo == nil else { return }
-        let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
-        reference.name = id.uuidString
-        reference.validate { [weak self] error in
-            guard error != nil else { return }
-            DispatchQueue.main.async { self?.hint = "This photo is too plain to find. Try one with more detail" }
+        switch message {
+        case .board(let id, let jpeg, let width, let height, let items):
+            guard let image = UIImage(data: jpeg)?.cgImage, width > 0.03, height > 0.03 else { return }
+            let items = items.filter { $0.rect.count == 4 && $0.rect.allSatisfy { (0...1).contains($0) } && $0.rect[2] > 0.01 && $0.rect[3] > 0.01 }
+            let size = SIMD2(width, height)
+            let known = Set(stage.things.keys)
+            board = (id, size)
+            stage.setBoard(items.map { ($0.id, SIMD4($0.rect[0], $0.rect[1], $0.rect[2], $0.rect[3])) })
+            for i in items {
+                names[i.id] = i.name
+                // Until its 3D version arrives, an item is a standing picture 40 cm tall.
+                guard !known.contains(i.id) else { continue }
+                let aspect = i.rect[2] * width / (i.rect[3] * height), side = Float(0.4)
+                stage.setShape(i.id, low: SIMD3(-side * aspect / 2, 0, 0), high: SIMD3(side * aspect / 2, side, 0), yaw: 0, pitch: 0)
+            }
+            visuals.setBoard(image, size: size, items: items) { stage.things[$0] != nil }
+            demo?.show(board: image, size: size)
+            hint = "Point your phone at the Mac's screen"
+            let reference = ARReferenceImage(image, orientation: .up, physicalWidth: CGFloat(width))
+            reference.name = id.uuidString
+            reference.validate { [weak self] error in
+                                self?.log.add("event", CACurrentMediaTime(), ["boardCheck": error.map { "\($0)" } ?? "good for tracking"])
+            }
+            if demo == nil { runCamera(looking: reference) }
+        case .model(let id, let model):
+            guard let solid = visuals.solids[id] else { return }
+            Task {
+                guard let box = await solid.load(model) else { return }
+                let c = model.camera ?? .init(yaw: 0, pitch: 0)
+                stage.setShape(id, low: box.low, high: box.high, yaw: c.yaw * .pi / 180, pitch: c.pitch * .pi / 180)
+                log.add("event", CACurrentMediaTime(), ["model": model.name, "parts": model.parts.count])
+            }
+        case .grip, .plucked, .incoming: break
         }
-        runCamera(looking: reference)
     }
 
     func foundScreen(_ transform: simd_float4x4) {
-        guard let photo else { return }
-        if stage.screen == nil { hint = "Pinch the photo and pull it out" }
-        log.add("screen", CACurrentMediaTime(), ["at": [Double(transform.columns.3.x), Double(transform.columns.3.y), Double(transform.columns.3.z)],
-                                                 "out": [Double(transform.columns.1.x), Double(transform.columns.1.y), Double(transform.columns.1.z)]])
-        stage.screen = ScreenPose(transform: transform, size: photo.size)
+        guard let board else { return }
+        if stage.screen == nil {
+            tap.impactOccurred()
+            if !anyOut { hint = "Hold your thumb on something" }
+        }
+        log.add("screen", CACurrentMediaTime(), ["at": SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z).list,
+                                                 "out": SIMD3(transform.columns.1.x, transform.columns.1.y, transform.columns.1.z).list])
+        stage.screen = ScreenPose(transform: transform, size: board.size)
     }
 
-    // MARK: Hand
+    // MARK: Thumb
 
-    func took(_ look: Eyes.Look) {
-        let now = CACurrentMediaTime()
-        readTimes = (readTimes + [now]).suffix(30)
-        lag = lag * 0.9 + (now - look.time) * 0.1
-        lidarUsed = look.usedLidar
-        if look.hand != nil { lastHand = now }
-        var joints: [String: [Double]] = [:]
-        for (j, p) in look.sample?.joints ?? [:] { joints[j.rawValue] = p.position.list + [Double(p.confidence)] }
-        log.add("look", look.time, [
-            "late": now - look.time, "ms": look.readMs, "ratio": look.ratio, "palmPx": look.sample?.palmPixels,
-            "lidars": look.lidar.map(Double.init), "looks": look.looksDepth, "depth": look.depth, "focal": look.view.focal.x, "usedLidar": look.usedLidar, "hand": look.hand?.world.list,
-            "px": look.hand?.pixel.list, "joints": joints, "place": "\(stage.place)",
-        ])
-        if let event = detector.update(ratio: look.ratio, time: look.time) {
-            let gap = look.hand.flatMap { look.view.apparentGap(pixel: $0.pixel, to: stage.position) }
-            let effect = stage.pinch(event, hand: look.hand, view: look.view, time: look.time)
-            log.add("event", look.time, ["pinch": "\(event)", "effect": effect.map { "\($0)" } ?? "nothing",
-                                         "gap": gap, "hasScreen": stage.screen != nil])
-            act(effect)
+    private var ray: Ray? {
+        guard let thumb, let r = view?.ray(through: CGPoint(x: thumb.x, y: thumb.y - raise)) else { return nil }
+        return Ray(origin: r.origin, direction: r.direction)
+    }
+
+    /// The floor or table under the thumb. Big things skip tables and go to the lowest surface.
+    private func surface(for id: UUID?) -> SIMD3<Float>? {
+        guard let ray, let view else { return nil }
+        if let demo { return demo.floor(under: ray) }
+        let point = CGPoint(x: thumb!.x, y: thumb!.y - raise)
+        let known = view.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal)
+        let big = id.flatMap { stage.things[$0] }.map { $0.reach > 0.45 } ?? false
+        func at(_ r: ARRaycastResult) -> SIMD3<Float> { SIMD3(r.worldTransform.columns.3.x, r.worldTransform.columns.3.y, r.worldTransform.columns.3.z) }
+        let spots = known.map(at).filter { $0.y < ray.origin.y - 0.1 && simd_distance($0, ray.origin) < 7 }
+        if let s = big ? spots.min(by: { $0.y < $1.y }) : spots.first { return s }
+        guard let guess = view.raycast(from: point, allowing: .estimatedPlane, alignment: .horizontal).first.map(at),
+              guess.y < ray.origin.y - (big ? 0.6 : 0.1), simd_distance(guess, ray.origin) < 7 else { return nil }
+        return guess
+    }
+
+    func press(_ p: CGPoint) {
+        thumb = p
+        raise = 0
+        thump.prepare()
+        tap.prepare()
+        guard let ray else { return }
+        let effect = stage.press(ray, surface: surface(for: nil))
+        if effect == nil {
+            log.add("event", CACurrentMediaTime(), ["missed": stage.screen?.hit(ray).map(\.list) as Any?, "hasScreen": stage.screen != nil])
         }
-        if let hand = look.hand { stage.moveHand(to: hand, time: look.time) }
+        act(effect)
+    }
+
+    func move(_ p: CGPoint) { if thumb != nil { thumb = p } }
+
+    func release(_ p: CGPoint, upward speed: CGFloat) {
+        guard thumb != nil else { return }
+        thumb = p
+        if let ray { act(stage.lift(ray, surface: surface(for: stage.active), flick: speed > 900, time: CACurrentMediaTime())) }
+        thumb = nil
+    }
+
+    func cancelTouch() {
+        act(stage.cancel(time: CACurrentMediaTime()))
+        thumb = nil
+    }
+
+    func twist(_ angle: Float) { stage.twist(angle) }
+
+    func bringBack() {
+        for id in stage.things.keys { act(stage.sendHome(id, time: CACurrentMediaTime())) }
     }
 
     private func act(_ effect: Stage.Effect?) {
         guard let effect else { return }
+        log.add("event", CACurrentMediaTime(), ["effect": "\(effect)", "hasScreen": stage.screen != nil])
         switch effect {
-        case .plucked(let uv):
-            link?.send(.plucked(u: uv.x, v: uv.y))
-            haptics.impactOccurred(intensity: 1)
-            visuals.burst()
-            hint = "Now throw it back"
-        case .pickedUp:
-            haptics.impactOccurred(intensity: 0.8)
-            visuals.burst()
+        case .gripped:
+            thump.impactOccurred(intensity: 0.6)
+            hint = "Keep holding and pull your phone back"
+        case .letGo(let id):
+            link?.send(.grip(item: id, pull: -1))
+            hint = "Hold on, then pull your phone back"
+        case .plucked(let id):
+            link?.send(.plucked(item: id))
+            thump.impactOccurred(intensity: 1)
+            if let t = stage.things[id] { visuals.burst(at: t.center) }
+            hint = "Point at the floor and let go"
+        case .pickedUp: thump.impactOccurred(intensity: 0.7)
+        case .placed: thump.impactOccurred(intensity: 0.8)
+        case .built(let id):
+            thump.impactOccurred(intensity: 1)
+            hint = "Walk around it. Drag to move, or drag it back to the Mac"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                guard let self, stage.things[id]?.place == .placed, stage.active == nil else { return }
+                hint = nil
+            }
+        case .dropped: tap.impactOccurred()
+        case .threw(let id, let after):
+            link?.send(.incoming(item: id, after: after))
+            tap.impactOccurred()
             hint = nil
-            everHeld = true
-        case .dropped:
-            haptics.impactOccurred(intensity: 0.35)
-        case .threw(let uv, let after):
-            link?.send(.incoming(u: uv.x, v: uv.y, after: after))
-            haptics.impactOccurred(intensity: 0.5)
-            hint = nil
-        case .landed:
-            haptics.impactOccurred(intensity: 1)
+        case .landed: thump.impactOccurred(intensity: 1)
         }
-    }
-
-    func bringBack() {
-        if photo != nil, stage.place == .floating, stage.screen != nil {
-            link?.send(.incoming(u: 0.5, v: 0.5, after: 0))
-            var fresh = Stage()
-            fresh.screen = stage.screen
-            stage = fresh
-        } else if stage.place != .held, photo == nil {
-            stage = Stage(floatingAt: inFront())
-        }
-    }
-
-    private func inFront() -> SIMD3<Float> {
-        guard let camera = view?.session.currentFrame?.camera else { return SIMD3(0, 0, -0.4) }
-        let p = camera.transform * SIMD4(0, 0, -0.4, 1)
-        return SIMD3(p.x, p.y, p.z)
     }
 
     // MARK: Every drawn frame
@@ -202,34 +238,52 @@ final class Session: NSObject {
     func tick(dt: Float) {
         let now = CACurrentMediaTime()
         demo?.tick(now: now)
-        if !placed, demo == nil, let frame = view?.session.currentFrame, case .normal = frame.camera.trackingState {
-            placed = true
-            if photo == nil { stage = Stage(floatingAt: inFront()) }
+        guard let camera = view?.cameraTransform.matrix else { return }
+        let eye = SIMD3(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
+        let active = stage.active.flatMap { stage.things[$0] }
+        // Once it's out, carry it just above the thumb so you can see it.
+        raise += ((active?.place == .held ? 95 : 0) - raise) * CGFloat(1 - exp(-dt / 0.15))
+        let spot = active.map { $0.place == .held || $0.place == .sliding } == true ? surface(for: active?.id) : nil
+        for e in stage.step(ray: ray, surface: spot, eye: eye, now: now, dt: min(dt, 0.05)) { act(e) }
+        if let id = stage.active, stage.things[id]?.place == .gripped, abs(stage.tension - lastPull) > 0.02 {
+            // Stretching clicks like a ratchet.
+            if Int(stage.tension * 6) != Int(lastPull * 6) { tap.impactOccurred(intensity: 0.4 + 0.5 * CGFloat(stage.tension)) }
+            lastPull = stage.tension
+            link?.send(.grip(item: id, pull: stage.tension))
         }
-        let frame = view?.session.currentFrame
-        let camera = frame?.camera
-        // The picture on screen is already about 50 ms old. Match the picture, not the clock.
-        act(stage.step(now: demo == nil ? frame?.timestamp ?? now : now, dt: min(dt, 0.05)))
-        log.add("draw", now, ["dt": dt, "shown": frame?.timestamp, "place": "\(stage.place)", "at": stage.position.list,
-                              "eye": camera.map { SIMD3($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z).list },
-                              "tracking": camera.map { "\($0.trackingState)" }, "heat": ProcessInfo.processInfo.thermalState.rawValue])
-        if let camera = view?.cameraTransform.matrix {
-            visuals.update(stage: stage, camera: camera, now: now, dt: dt)
+        if stage.things.values.contains(where: { $0.place == .placed && (0.35...0.95).contains($0.built) }), now - lastTap > 0.075 {
+            lastTap = now
+            tap.impactOccurred(intensity: 0.5)
         }
-        if photo == nil, link == nil, demo == nil, !everHeld {
-            hint = now - lastHand < 0.7 ? "Pinch the orb to pick it up" : "Hold up your hand"
+        let out = stage.things.values.contains { $0.isOut }
+        if out != anyOut { anyOut = out }
+        // The room's shape hides things behind furniture, but it's too rough to use close to the laptop.
+        let settled = out && !stage.things.values.contains { [.gripped, .held, .flying].contains($0.place) }
+        if demo == nil, let options = view?.environment.sceneUnderstanding.options, options.contains(.occlusion) != settled {
+            if settled { view?.environment.sceneUnderstanding.options.insert(.occlusion) } else { view?.environment.sceneUnderstanding.options.remove(.occlusion) }
         }
-        if showStats, let first = readTimes.first, readTimes.count > 1 {
-            let hz = Double(readTimes.count - 1) / max(readTimes.last! - first, 0.001)
-            stats = String(format: "hand %.0f/s  delay %.0f ms  draw %.0f fps  %@  %@", hz, lag * 1000,
-                           1 / max(dt, 0.001), lidarUsed ? "lidar" : "hand size", "\(stage.place)")
+        var target = spot
+        if active?.place == .held {
+            let home = ray.map(stage.aimsHome) ?? false
+            if home { target = nil }
+            // Only offer sending it back once it has properly left.
+            let away = stage.screen.map { simd_distance($0.center, eye) > 0.9 } ?? false
+            let ask = home && away ? "Let go to send it back" : "Point at the floor and let go"
+            if hint != ask { hint = ask }
+        }
+        visuals.update(stage, target: target, now: now, dt: dt)
+        if active != nil || showStats {
+            log.add("draw", now, ["dt": dt, "eye": eye.list, "place": active.map { "\($0.place)" }, "at": active?.center.list, "scale": active?.scale,
+                                  "pull": stage.tension, "spot": spot?.list, "heat": ProcessInfo.processInfo.thermalState.rawValue])
+        }
+        if showStats {
+            stats = String(format: "%.0f fps  screen %@  %@", 1 / max(dt, 0.001), stage.screen == nil ? "not found" : "found", active.map { "\($0.place)" } ?? "")
         }
     }
 }
 
 extension Session: ARSessionDelegate {
     nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) { eyes.look(at: frame) }
-
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) { track(anchors) }
     nonisolated func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) { track(anchors) }
 
@@ -237,7 +291,7 @@ extension Session: ARSessionDelegate {
         for case let a as ARImageAnchor in anchors where a.isTracked {
             let transform = a.transform, name = a.referenceImage.name
             DispatchQueue.main.async {
-                guard name == self.photo?.id.uuidString else { return }
+                guard name == self.board?.id.uuidString else { return }
                 self.foundScreen(transform)
             }
         }
@@ -248,12 +302,60 @@ extension Session: ARSessionDelegate {
     }
 }
 
+/// The camera view, plus raw touches: gestures would add a delay before the grab.
+final class TouchView: ARView {
+    weak var model: Session?
+    private var main: UITouch?
+    private var other: UITouch?
+    private var angle: CGFloat?
+    private var trail: [(t: Double, y: CGFloat)] = []
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            if main == nil {
+                main = t
+                trail = [(t.timestamp, t.location(in: self).y)]
+                model?.press(t.location(in: self))
+            } else if other == nil { other = t; angle = nil }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let main, touches.contains(main) {
+            let p = main.location(in: self)
+            trail = (trail + [(main.timestamp, p.y)]).filter { main.timestamp - $0.t < 0.12 }
+            model?.move(p)
+        }
+        guard let main, let other else { return }
+        let a = main.location(in: self), b = other.location(in: self), now = atan2(b.y - a.y, b.x - a.x)
+        if let angle { model?.twist(Float(atan2(sin(now - angle), cos(now - angle)))) }
+        angle = now
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let other, touches.contains(other) { self.other = nil }
+        guard let main, touches.contains(main) else { return }
+        let p = main.location(in: self), first = trail.first
+        let speed = first.map { ($0.y - p.y) / max(main.timestamp - $0.t, 0.02) } ?? 0
+        self.main = nil
+        other = nil
+        model?.release(p, upward: speed)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        main = nil
+        other = nil
+        model?.cancelTouch()
+    }
+}
+
 struct StageView: UIViewRepresentable {
     let model: Session
     func makeUIView(context: Context) -> ARView {
-        let demo = ProcessInfo.processInfo.arguments.contains("--demo") || !ARWorldTrackingConfiguration.isSupported
-        let view = ARView(frame: .zero, cameraMode: demo ? .nonAR : .ar, automaticallyConfigureSession: false)
-        view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableGroundingShadows, .disableFaceMesh]
+        let view = TouchView(frame: .zero, cameraMode: Session.isDemo ? .nonAR : .ar, automaticallyConfigureSession: false)
+        view.isMultipleTouchEnabled = true
+        view.model = model
+        view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableFaceMesh]
         model.start(in: view)
         context.coordinator.updates = view.scene.subscribe(to: SceneEvents.Update.self) { event in
             MainActor.assumeIsolated { model.tick(dt: Float(event.deltaTime)) }

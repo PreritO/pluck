@@ -1,135 +1,145 @@
 import Foundation
-import Testing
 import simd
+import Testing
 @testable import PluckCore
 
-/// Phone at the origin looking down -z, laptop 60 cm ahead facing it.
-private let view = CameraView(transform: matrix_identity_float4x4, focal: SIMD2(1450, 1450), center: SIMD2(960, 720))
-private let screen = ScreenPose(
-    transform: simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, -1, 0, 0), SIMD4(0, 0, -0.6, 1)),
-    size: SIMD2(0.30, 0.20))
+/// A pretend phone in a pretend room: laptop at the origin facing +z on a desk, floor 0.75 m below.
+struct Room {
+    var stage = Stage()
+    let chair = UUID(), lamp = UUID()
+    var eye = SIMD3<Float>(0, 0, 0.4), look = SIMD3<Float>(0, 0, -1), now = 0.0
+    var effects: [Stage.Effect] = []
+    let screen: ScreenPose
 
-private func hand(_ p: SIMD3<Float>) -> HandPoint {
-    HandPoint(pixel: view.center + SIMD2(p.x, -p.y) / -p.z * view.focal, world: p)
+    init() {
+        // x right, y out of the screen (+z in the room), z down.
+        screen = ScreenPose(transform: simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, -1, 0, 0), SIMD4(0, 0, 0, 1)), size: SIMD2(0.3, 0.2))
+        stage.setBoard([(chair, SIMD4(0.1, 0.25, 0.3, 0.45)), (lamp, SIMD4(0.6, 0.25, 0.3, 0.45))])
+        stage.screen = screen
+        stage.setShape(chair, low: SIMD3(-0.4, 0, -0.4), high: SIMD3(0.4, 1, 0.4), yaw: 0.5, pitch: 0.2)
+    }
+    var ray: Ray { Ray(origin: eye, direction: look) }
+    var floor: SIMD3<Float>? {
+        guard look.y < -0.05 else { return nil }
+        return ray.at((-0.75 - eye.y) / ray.direction.y)
+    }
+    mutating func aim(_ p: SIMD3<Float>) { look = p - eye }
+    mutating func run(_ seconds: Double, move: SIMD3<Float> = .zero) {
+        let n = Int(seconds * 60)
+        for _ in 0..<n {
+            eye += move / Float(n); now += 1.0 / 60
+            effects += stage.step(ray: ray, surface: floor, eye: eye, now: now, dt: 1 / 60)
+        }
+    }
+    mutating func press() { if let e = stage.press(ray, surface: floor) { effects.append(e) } }
+    mutating func lift(flick: Bool = false) { if let e = stage.lift(ray, surface: floor, flick: flick, time: now) { effects.append(e) } }
+    var c: Thing { stage.things[chair]! }
+    mutating func pullOut() {
+        aim(screen.world(c.home)); run(0.1); press(); run(0.6, move: SIMD3(0, 0, 0.3))
+    }
+    mutating func placeOnFloor() { pullOut(); aim(SIMD3(1, -0.75, 1.8)); run(0.5); lift(); run(2.5) }
 }
 
-@Suite struct StageTests {
-    private func plucked() -> Stage {
-        var s = Stage()
-        s.screen = screen
-        _ = s.pinch(.began, hand: hand(SIMD3(0, 0, -0.35)), view: view, time: 0)
-        return s
-    }
-    private func carry(_ s: inout Stage, to end: SIMD3<Float>, from: SIMD3<Float> = SIMD3(0, 0, -0.35), start: Double, seconds: Double) {
-        for i in 1...Int(seconds * 60) {
-            let t = Double(i) / 60
-            if i % 2 == 0 { s.moveHand(to: hand(simd_mix(from, end, SIMD3(repeating: Float(t / seconds)))), time: start + t) }
-            _ = s.step(now: start + t, dt: 1 / 60)
-        }
-    }
-
-    @Test func screenCoordinates() {
-        #expect(simd_distance(screen.world(SIMD2(0, 0)), SIMD3(-0.15, 0.10, -0.6)) < 1e-5)
-        let uv = screen.hit(from: .zero, toward: SIMD3(0.15, -0.10, -0.6))!
-        #expect(simd_distance(uv, SIMD2(1, 1)) < 1e-4)
-        #expect(screen.hit(from: .zero, toward: SIMD3(0, 0, 1)) == nil)
-    }
-    @Test func pinchOverPhotoPlucksItWherePinched() {
-        var s = Stage()
-        s.screen = screen
-        let e = s.pinch(.began, hand: hand(SIMD3(0.04, 0.02, -0.35)), view: view, time: 0)
-        guard case .plucked(let uv) = e else { Issue.record("not plucked"); return }
-        #expect(uv.x > 0.6 && uv.y < 0.45 && s.place == .held)
-    }
-    @Test func pinchBesidePhotoDoesNothing() {
-        var s = Stage()
-        s.screen = screen
-        #expect(s.pinch(.began, hand: hand(SIMD3(0.2, 0, -0.35)), view: view, time: 0) == nil)
-        #expect(s.place == .onScreen)
-    }
-    @Test func pinchBeforeScreenIsFoundDoesNothing() {
-        var s = Stage()
-        #expect(s.pinch(.began, hand: hand(SIMD3(0, 0, -0.35)), view: view, time: 0) == nil)
-    }
-    @Test func pluckedPhotoReachesTheHand() {
-        var s = plucked()
-        carry(&s, to: SIMD3(0, 0, -0.35), start: 0, seconds: 0.4)
-        #expect(simd_distance(s.position, SIMD3(0, 0, -0.35)) < 0.01)
-        #expect(s.lifted > 0.95)
-    }
-    @Test func flickTowardLaptopLandsWhenPromised() {
-        var s = plucked()
-        carry(&s, to: SIMD3(0, 0, -0.30), start: 0, seconds: 0.5)
-        carry(&s, to: SIMD3(0, 0, -0.45), from: SIMD3(0, 0, -0.30), start: 0.5, seconds: 0.15)
-        guard case .threw(let uv, let after) = s.pinch(.released, hand: hand(SIMD3(0, 0, -0.45)), view: view, time: 0.65) else {
-            Issue.record("not thrown"); return
-        }
-        #expect(simd_distance(uv, SIMD2(0.5, 0.5)) < 0.2)
-        var landed: Double?
-        for i in 1...60 where landed == nil {
-            let t = Double(i) / 60
-            if s.step(now: 0.65 + t, dt: 1 / 60) == .landed { landed = t }
-        }
-        #expect(abs((landed ?? 9) - after) < 0.03 && s.place == .onScreen)
-    }
-    @Test func lettingGoGentlyLeavesItFloatingAndGrabbable() {
-        var s = plucked()
-        carry(&s, to: SIMD3(0.1, 0, -0.30), start: 0, seconds: 1)
-        carry(&s, to: SIMD3(0.1, 0, -0.30), from: SIMD3(0.1, 0, -0.30), start: 1, seconds: 0.5)
-        #expect(s.pinch(.released, hand: hand(SIMD3(0.1, 0, -0.30)), view: view, time: 1.5) == .dropped)
-        #expect(s.pinch(.began, hand: hand(s.position), view: view, time: 2) == .pickedUp)
-    }
-    @Test func throwingAwayFromLaptopDoesNotReturnIt() {
-        var s = plucked()
-        carry(&s, to: SIMD3(0, 0, -0.45), start: 0, seconds: 0.5)
-        carry(&s, to: SIMD3(0.2, 0, -0.35), from: SIMD3(0, 0, -0.45), start: 0.5, seconds: 0.15)
-        #expect(s.pinch(.released, hand: hand(SIMD3(0.2, 0, -0.35)), view: view, time: 0.65) == .dropped)
-    }
-    @Test func losingTheHandNeverThrows() {
-        var s = plucked()
-        carry(&s, to: SIMD3(0, 0, -0.30), start: 0, seconds: 0.5)
-        carry(&s, to: SIMD3(0, 0, -0.45), from: SIMD3(0, 0, -0.30), start: 0.5, seconds: 0.15)
-        #expect(s.pinch(.lost, hand: nil, view: view, time: 0.65) == .dropped)
-    }
+@Test func pullingThePhoneBackPullsItOut() {
+    var r = Room()
+    r.pullOut()
+    #expect(r.effects == [.gripped(r.chair), .plucked(r.chair)])
+    #expect(r.c.place == .held)
+    r.run(1)
+    #expect(r.c.lift > 0.95)
+    #expect(abs(2 * r.c.reach * r.c.scale - Stage.handSize) < 0.01)
+    #expect(simd_distance(r.c.center, r.eye) < 0.45)
 }
 
-@Suite(.serialized) struct LinkTests {
-    @Test func pairingCodeRoundTrip() {
-        let code = PairingCode()
-        #expect(PairingCode(text: code.text) == code)
-        #expect(PairingCode(text: "https://example.com") == nil)
-        #expect(PairingCode(text: "PLUCK1|x|c2hvcnQ=") == nil)
-    }
+@Test func shakyThumbWithoutPullingDoesNothing() {
+    var r = Room()
+    r.aim(r.screen.world(r.c.home)); r.run(0.1); r.press()
+    for i in 0..<20 { r.run(0.05, move: SIMD3(i % 2 == 0 ? 0.01 : -0.01, 0, i % 2 == 0 ? 0.02 : -0.02)) }
+    #expect(r.c.place == .gripped)
+    r.lift(); r.run(0.5)
+    #expect(r.effects == [.gripped(r.chair), .letGo(r.chair), .landed(r.chair)])
+    #expect(r.c.place == .onScreen && r.c.lift == 0)
+}
 
-    @Test func photoGoesOneWayPluckGoesTheOther() async throws {
-        let code = PairingCode()
-        let mac = PeerLink(code: code), phone = PeerLink(code: code)
-        defer { mac.stop(); phone.stop() }
-        let photo = LinkMessage.photo(id: UUID(), jpeg: Data((0..<2_000_000).map { UInt8(truncatingIfNeeded: $0) }), width: 0.3, height: 0.2)
-        let (atPhone, p) = AsyncStream<LinkMessage>.makeStream()
-        let (atMac, m) = AsyncStream<LinkMessage>.makeStream()
-        phone.onMessage = { p.yield($0) }
-        mac.onMessage = { m.yield($0) }
-        mac.onConnected = { if $0 { mac.send(photo) } }
-        mac.host(); phone.join()
-        let timeout = Task { try await Task.sleep(for: .seconds(15)); p.finish(); m.finish() }
-        var a = atPhone.makeAsyncIterator(), b = atMac.makeAsyncIterator()
-        #expect(await a.next() == photo)
-        phone.send(.plucked(u: 0.2, v: 0.8))
-        #expect(await b.next() == .plucked(u: 0.2, v: 0.8))
-        timeout.cancel()
-    }
+@Test func grabsTheOneUnderTheThumb() {
+    var r = Room()
+    r.aim(r.screen.world(SIMD2(0.75, 0.45))); r.press()
+    #expect(r.effects == [.gripped(r.lamp)])
+    var gap = Room()
+    gap.aim(gap.screen.world(SIMD2(0.5, 0.95))); gap.press()
+    #expect(gap.effects.isEmpty)
+}
 
-    @Test func wrongKeyCannotConnect() async throws {
-        let code = PairingCode()
-        let stranger = PairingCode(text: "PLUCK1|\(code.name)|\(PairingCode().key.base64EncodedString())")!
-        let mac = PeerLink(code: code), phone = PeerLink(code: stranger)
-        defer { mac.stop(); phone.stop() }
-        nonisolated(unsafe) var connected = false
-        mac.onConnected = { if $0 { connected = true } }
-        phone.onConnected = { if $0 { connected = true } }
-        mac.host(); phone.join()
-        try await Task.sleep(for: .seconds(4))
-        #expect(!connected)
-    }
+@Test func landsOnTheFloorAtRealSizeFacingYou() {
+    var r = Room()
+    r.placeOnFloor()
+    #expect(r.effects.suffix(2) == [.placed(r.chair), .built(r.chair)])
+    #expect(abs(r.c.scale - 1) < 0.001)
+    let feet = r.c.center - r.c.orientation.act(r.c.middle)
+    #expect(simd_distance(feet, SIMD3(1, -0.75, 1.8)) < 0.01)
+    // Undo the photo's angle and its front should point at the phone.
+    let front = (r.c.orientation * simd_quatf(angle: r.c.yaw, axis: SIMD3(0, 1, 0))).act(SIMD3(0, 0, 1))
+    let toEye = simd_normalize(SIMD3(r.eye.x - feet.x, 0, r.eye.z - feet.z))
+    #expect(simd_dot(front, toEye) > 0.98)
+}
+
+@Test func slidesAcrossTheFloorWithoutJumping() {
+    var r = Room()
+    r.placeOnFloor()
+    let before = r.c.center
+    r.aim(r.c.center); r.press(); r.run(0.3)
+    #expect(simd_distance(before, r.c.center) < 0.01)
+    let spot = r.floor!
+    r.aim(spot + SIMD3(0.5, 0, 0)); r.run(0.6)
+    #expect(abs(r.c.center.x - before.x - 0.5) < 0.02 && abs(r.c.center.y - before.y) < 0.01)
+    r.lift(); r.run(1)
+    #expect(r.c.place == .placed && r.c.built == 1)
+}
+
+@Test func liftingWhileAimedAtTheLaptopSendsItHome() {
+    var r = Room()
+    r.pullOut(); r.run(0.5); r.lift(); r.run(1)
+    #expect(r.effects.last == .landed(r.chair))
+    #expect(r.c.place == .onScreen)
+    // From the floor too.
+    r = Room()
+    r.placeOnFloor(); r.aim(r.c.center); r.press(); r.run(0.2)
+    r.aim(.zero); r.run(0.6)
+    #expect(r.c.place == .held)
+    r.lift(); r.run(1)
+    #expect(r.c.place == .onScreen)
+}
+
+@Test func flickGoesHomeOnlyWhenRoughlyAimed() {
+    var r = Room()
+    r.pullOut(); r.aim(SIMD3(0.35, -0.05, 0)); r.run(0.3); r.lift(flick: true)
+    #expect(r.c.place == .flying)
+    r = Room()
+    r.pullOut(); r.aim(r.eye + SIMD3(0, 0.1, 1)); r.run(0.3); r.lift(flick: true)
+    #expect(r.c.place == .floating)
+}
+
+@Test func neverTurnsIntoNonsense() {
+    var r = Room()
+    r.pullOut(); r.stage.screen = nil; r.run(0.3); r.lift(); r.run(0.5)
+    _ = r.stage.sendHome(r.chair, time: r.now); r.run(0.5)
+    #expect(r.c.place == .onScreen)
+    #expect(r.stage.cancel(time: r.now) == nil)
+    r.stage.setBoard([])
+    #expect(r.stage.things.isEmpty)
+}
+
+@Test func newBoardKeepsWhatIsInTheRoom() {
+    var r = Room()
+    r.placeOnFloor()
+    r.stage.setBoard([(UUID(), SIMD4(0, 0, 0.5, 0.5))])
+    #expect(r.c.place == .placed && r.stage.things[r.lamp] == nil)
+}
+
+@Test func aimingRoughlyAtTheLaptopFromAcrossTheRoomCounts() {
+    var r = Room()
+    r.placeOnFloor(); r.eye = SIMD3(1.2, 0.6, 2.6)
+    r.aim(r.c.center); r.press(); r.run(0.2)
+    r.aim(SIMD3(0.1, 0.3, 0)); r.run(0.6); r.lift(); r.run(1)
+    #expect(r.c.place == .onScreen)
 }

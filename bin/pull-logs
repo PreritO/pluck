@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Copies session logs off the iPhone into logs/ and reports on the newest one.
+# Copies session logs off the iPhone into logs/ and shows what happened in the newest one.
 set -eu
 cd "${0:A:h}/.."
 mkdir -p logs
@@ -7,4 +7,15 @@ xcrun devicectl device copy from --device "$(bin/device)" --domain-type appDataC
   --domain-identifier com.preritoberai.pluck --source Documents/logs --destination logs > /dev/null
 newest=$(find logs -name '*.jsonl' | sort | tail -1)
 [[ -n $newest ]] || { echo "No session logs on the phone yet."; exit 1; }
-bin/report "$newest"
+python3 - "$newest" <<'P'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip().endswith("}")]
+t0 = rows[0]["t"] if rows else 0
+for r in rows:
+    if r["k"] == "event": print(f'{r["t"]-t0:7.1f}s ', {k: v for k, v in r.items() if k not in ("k", "t")})
+found = [r["at"] for r in rows if r["k"] == "screen"]
+draws = [r["dt"] for r in rows if r["k"] == "draw" and r["dt"] > 0]
+print(f"laptop position updates: {len(found)}")
+if len(found) > 1: print("laptop position spread, mm:", [round((max(a) - min(a)) * 1000) for a in zip(*found)])
+if draws: print(f"drawing while holding: {len(draws)/sum(draws):.0f} fps, slowest frame {max(draws)*1000:.0f} ms, heat {max(r.get('heat',0) for r in rows if r['k']=='draw')}")
+P

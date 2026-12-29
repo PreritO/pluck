@@ -2,59 +2,97 @@ import PluckCore
 import RealityKit
 import UIKit
 
-/// Plays the trick with a scripted hand where there is no camera (the simulator). Checks the look and
-/// the Mac link. Says nothing about hand tracking.
-/// Launch with `--demo`, plus `--pair <code>` to connect to the Mac app.
+/// Plays the whole trick with a scripted camera and thumb where there is no real camera (the simulator).
+/// Checks the look, the rules and the Mac link. Says nothing about finding a real screen.
+/// Launch with `--demo --pair <code>`. Add `--still <seconds>` to freeze the script at one moment.
 @MainActor
 final class Demo {
     private unowned let session: Session
-    private let view: CameraView
+    private weak var view: ARView?
+    private let camera = PerspectiveCamera()
+    private let world = AnchorEntity(world: .zero)
+    private let laptop = ModelEntity()
     private var start: Double?
-    private var pinched = false
-    private var lastLook = 0.0
+    private var round = 0
+    private var pressed = false
+    private var item: UUID?
+    private let screenAt = SIMD3<Float>(0, 0, -0.5)
+    private let floorY: Float = -0.75
+    private let spot = SIMD3<Float>(1.5, -0.75, -0.9)
 
-    init(session: Session, view arView: ARView) {
+    init(session: Session, view: ARView) {
         self.session = session
-        view = CameraView(transform: matrix_identity_float4x4, focal: SIMD2(1450, 1450), center: SIMD2(960, 720))
-        arView.environment.background = .color(UIColor(white: 0.07, alpha: 1))
-        let camera = PerspectiveCamera()
-        let anchor = AnchorEntity(world: .zero)
-        anchor.addChild(camera)
-        arView.scene.addAnchor(anchor)
+        self.view = view
+        view.environment.background = .color(UIColor(red: 0.55, green: 0.53, blue: 0.5, alpha: 1))
+        camera.camera.fieldOfViewInDegrees = 62
+        world.addChild(camera)
+        let floor = ModelEntity(mesh: .generatePlane(width: 12, depth: 12), materials: [SimpleMaterial(color: UIColor(red: 0.5, green: 0.42, blue: 0.33, alpha: 1), roughness: 0.8, isMetallic: false)])
+        floor.position.y = floorY
+        floor.components.set(GroundingShadowComponent(castsShadow: false, receivesShadow: true))
+        world.addChild(floor)
+        world.addChild(laptop)
+        let sun = DirectionalLight()
+        sun.light.intensity = 2500
+        sun.shadow = .init()
+        sun.look(at: .zero, from: SIMD3(-1.5, 3, 2), relativeTo: nil)
+        world.addChild(sun)
+        view.scene.addAnchor(world)
         let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "--pair"), args.count > i + 1, let code = PairingCode(text: args[i + 1]) {
-            session.pair(with: code)
-        }
+        if let i = args.firstIndex(of: "--pair"), args.count > i + 1, let code = PairingCode(text: args[i + 1]) { session.pair(with: code) }
     }
 
-    /// Seven second loop: reach, pinch, carry, throw, rest.
+    func show(board: CGImage, size: SIMD2<Float>) {
+        var m = UnlitMaterial(applyPostProcessToneMap: false)
+        if let t = try? TextureResource(image: board, options: .init(semantic: .color)) { m.color = .init(texture: .init(t)) }
+        laptop.model = ModelComponent(mesh: .generatePlane(width: size.x, height: size.y), materials: [m])
+        laptop.position = screenAt - SIMD3(0, 0, 0.002)
+        start = nil
+    }
+
+    func floor(under ray: Ray) -> SIMD3<Float>? {
+        guard ray.direction.y < -0.05 else { return nil }
+        let p = ray.at((floorY - ray.origin.y) / ray.direction.y)
+        return simd_length(p) < 6 ? p : nil
+    }
+
     func tick(now: Double) {
-        if session.stage.place == .onScreen, session.stage.screen == nil {
-            let lean = simd_float4x4(simd_quatf(angle: 1.32, axis: SIMD3(1, 0, 0)))
-            var t = lean
-            t.columns.3 = SIMD4(0, 0.02, -0.6, 1)
+        guard laptop.model != nil else { return }
+        if session.stage.screen == nil {
+            var t = simd_float4x4(SIMD4(1, 0, 0, 0), SIMD4(0, 0, 1, 0), SIMD4(0, -1, 0, 0), SIMD4(0, 0, 0, 1))
+            t.columns.3 = SIMD4(screenAt, 1)
             session.foundScreen(t)
             start = nil
         }
-        let began = start ?? now
+        // Give the 3D versions a moment to arrive.
+        let began = start ?? now + 3
         start = began
-        guard now - lastLook > 1.0 / 30 else { return }
-        lastLook = now
-        let t = (now - began).truncatingRemainder(dividingBy: 7)
-        let home = session.stage.screen == nil ? SIMD3<Float>(0, 0, -0.4) : SIMD3<Float>(0, 0.01, -0.45)
-        let near = SIMD3<Float>(-0.03, -0.03, -0.3)
-        let p: SIMD3<Float>
-        switch t {
-        case ..<1.5: p = home
-        case ..<2.3: p = simd_mix(home, near, SIMD3(repeating: smooth((t - 1.5) / 0.8)))
-        case ..<5: p = near + SIMD3(0.04 * Float(sin((t - 2.3) * 2.3)), 0.02 * Float(sin((t - 2.3) * 3.1)), 0)
-        case ..<5.2: p = simd_mix(near, home, SIMD3(repeating: Float((t - 5) / 0.2)))
-        default: p = home
-        }
-        let closed = t > 1.2 && t < 5.12
-        let hand = HandPoint(pixel: view.center + SIMD2(p.x, -p.y) / -p.z * view.focal, world: p)
-        session.took(.init(time: now, ratio: closed ? 0.1 : 0.9, hand: hand, view: view, usedLidar: false))
-    }
+        let t = now - began
+        let order = session.stage.things.values.sorted { ($0.rect.y, $0.rect.x) < ($1.rect.y, $1.rect.x) }.map(\.id)
+        guard !order.isEmpty else { return }
+        if item == nil { item = order[round % order.count] }
+        guard let item, let screen = session.stage.screen, let thing = session.stage.things[item] else { return }
 
-    private func smooth(_ x: Double) -> Float { let t = Float(min(max(x, 0), 1)); return t * t * (3 - 2 * t) }
+        let home = screen.world(thing.home)
+        let near = SIMD3<Float>(0, 0.02, -0.08), back = SIMD3<Float>(0.1, 0.1, 0.35), stand = SIMD3<Float>(0.5, 0.55, 1.2)
+        func mix(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ x: Double) -> SIMD3<Float> {
+            let s = Float(min(max(x, 0), 1)); return simd_mix(a, b, SIMD3(repeating: s * s * (3 - 2 * s)))
+        }
+        var eye = mix(near, back, (t - 1.2) / 1.2), look = home
+        if t > 2.6 { eye = mix(back, stand, (t - 2.6) / 1.2); look = mix(home, spot, (t - 2.6) / 1.2) }
+        if t > 4.6 {
+            // Walk round it.
+            let a = Float(min((t - 4.6) / 5, 1)) * 1.3, from = stand - spot
+            eye = spot + simd_quatf(angle: a, axis: SIMD3(0, 1, 0)).act(from) * (1 - 0.1 * a)
+            look = mix(spot, thing.center, (t - 4.6) / 1.5)
+        }
+        if t > 10 { let e = eye; eye = mix(e, stand, (t - 10) / 1); look = t < 11.4 ? mix(look, thing.center, (t - 10) / 1) : mix(thing.center, screenAt, (t - 11.4) / 0.8) }
+        camera.look(at: look, from: eye, relativeTo: nil)
+
+        guard let view else { return }
+        let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let down = (t > 1 && t < 4.4) || (t > 11.1 && t < 12.6)
+        if down, !pressed { pressed = true; session.press(middle) }
+        if !down, pressed { pressed = false; session.release(middle, upward: 0) }
+        if t > 14 { round += 1; self.item = nil; start = now }
+    }
 }

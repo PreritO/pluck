@@ -4,11 +4,23 @@ import Network
 
 /// What the phone and the Mac say to each other.
 public enum LinkMessage: Codable, Sendable, Equatable {
-    /// Mac to phone: the photo now on screen, with its real size in metres.
-    case photo(id: UUID, jpeg: Data, width: Float, height: Float)
-    /// Phone to Mac.
-    case plucked(u: Float, v: Float)
-    case incoming(u: Float, v: Float, after: Double)
+    /// One picture on the board. `rect` is left, top, width, height, each 0 to 1.
+    public struct Item: Codable, Sendable, Equatable {
+        public var id: UUID
+        public var name: String
+        public var rect: [Float]
+        /// Just the object on a clear background, as PNG. Same shape as `rect`.
+        public var cutout: Data?
+        public init(id: UUID, name: String, rect: [Float], cutout: Data? = nil) { self.id = id; self.name = name; self.rect = rect; self.cutout = cutout }
+    }
+    /// Mac to phone: everything now on screen as one picture, with its real size in metres.
+    case board(id: UUID, jpeg: Data, width: Float, height: Float, items: [Item])
+    /// Mac to phone: the solid version of an item. Sent again if Claude improves it.
+    case model(item: UUID, model: Model)
+    /// Phone to Mac. `pull` is 0 to 1 while a thumb holds the item, negative once let go.
+    case grip(item: UUID, pull: Float)
+    case plucked(item: UUID)
+    case incoming(item: UUID, after: Double)
 }
 
 /// Shown as a QR code on the Mac. Whoever can see the screen can connect, nobody else on the Wi-Fi can.

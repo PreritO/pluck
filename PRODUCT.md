@@ -1,23 +1,25 @@
 # Pluck
 
-**The trick:** point your iPhone at your MacBook, pinch the photo on its screen, and pull it out.
-It leaves the laptop, floats in your hand as a hologram, and splashes back when you throw it.
+**The trick:** see something on your laptop, hold your thumb on it through your iPhone, and pull the
+phone back. It comes out of the screen, solid, and lands in your room at its real size. Walk round it.
+Drag it back to the laptop and it's a picture again.
+
+**Any picture works.** Drop or paste one on the Mac page. Claude looks at the photo, works out what the
+object is and how big it really is, and builds it from parts, comparing its work with the photo.
 
 **Magical means**
-- The orb or photo sticks to your fingers. No visible lag, no slipping, no jitter.
-- It never grabs when you didn't pinch, and never drops while you're still pinching.
-- Your hand passes in front of it like a real object.
-- The laptop reacts at the same instant.
+- It resists, stretches, then pops free. The laptop is left with an empty shape at the same instant.
+- What comes out is recognisably that exact thing, at a believable size.
+- It stands on the floor like a real object: right scale, shadow, hidden by people and furniture.
+- One thumb does everything. No buttons, no menus.
 
-**Steps, each one has to feel good before the next starts**
-1. Hold: pinch and move a glowing orb.
-2. Find the laptop screen.
-3. Grab the photo out of it.
-4. Throw it back.
-5. Polish: look, sound, record button.
-6. Share: video, then TestFlight.
+**Who it's for first:** anyone wondering "would that chair fit there?" while shopping on a laptop.
 
-**Not in the MVP:** accounts, AI features, several photos, lights, TV, Android.
+**Steps**
+1. Thumb and pull, with 3D objects. (built, needs tuning on a real phone)
+2. Any photo to 3D. (built)
+3. Film the demo.
+4. Step into a photo: the whole scene, not just one object.
 
-## Status (2026-12-28)
-Hold, Find screen, Grab and Throw are built and pass their tests, but have not been tried on a real iPhone yet. Next: tune the feel on the phone.
+**Not now:** accounts, a server, Android, pinching in the air (tried; one hand holds the phone, so the
+other is too close and half out of view. The code is at the `pinch-version` tag).

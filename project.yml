@@ -28,8 +28,8 @@ targets:
         UILaunchScreen: { UIColorName: "" }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIStatusBarHidden: true
-        NSCameraUsageDescription: Pluck uses the camera to see your hand and your laptop. Video stays on this phone unless you record a test clip.
-        NSLocalNetworkUsageDescription: Pluck talks to the Pluck app on your Mac to pull photos out of its screen.
+        NSCameraUsageDescription: Pluck uses the camera to see your laptop and your room. The picture never leaves this phone.
+        NSLocalNetworkUsageDescription: Pluck talks to the Pluck app on your Mac to pull things out of its screen.
         NSBonjourServices: [_pluck._tcp]
         UIFileSharingEnabled: true
   PluckMac:
@@ -47,7 +47,7 @@ targets:
       path: build/PluckMac-Info.plist
       properties:
         CFBundleDisplayName: Pluck
-        NSLocalNetworkUsageDescription: Pluck talks to your iPhone so you can pull photos out of the screen.
+        NSLocalNetworkUsageDescription: Pluck talks to your iPhone so you can pull things out of the screen.
         NSBonjourServices: [_pluck._tcp]
 schemes:
   Pluck: { build: { targets: { Pluck: all } } }

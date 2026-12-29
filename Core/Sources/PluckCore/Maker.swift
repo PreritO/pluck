@@ -95,7 +95,7 @@ public struct Maker: Sendable {
         return model
     }
 
-    static func shrink(_ image: CGImage, to side: Int) -> CGImage {
+    public static func shrink(_ image: CGImage, to side: Int) -> CGImage {
         let k = min(1, CGFloat(side) / CGFloat(max(image.width, image.height)))
         let w = Int(CGFloat(image.width) * k), h = Int(CGFloat(image.height) * k)
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,

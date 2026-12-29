@@ -30,10 +30,10 @@ public enum Studio {
     }
 
     /// `yaw` 0 looks at the front, positive moves the camera to the viewer's right. Degrees.
-    public static func picture(_ model: Model, yaw: Float, pitch: Float, side: Int = 768) -> CGImage? {
+    public static func picture(_ model: Model, yaw: Float, pitch: Float, side: Int = 768, clear: Bool = false) -> CGImage? {
         guard let box = Mesher.bounds(Mesher.build(model)) else { return nil }
         let scene = scene(model), middle = (box.low + box.high) / 2, reach = simd_length(box.high - box.low) / 2
-        scene.background.contents = NSColor(white: 0.93, alpha: 1)
+        scene.background.contents = clear ? NSColor.clear : NSColor(white: 0.93, alpha: 1)
         scene.lightingEnvironment.contents = sky()
         scene.lightingEnvironment.intensity = 1.1
         let y = yaw * .pi / 180, p = pitch * .pi / 180

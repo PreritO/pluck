@@ -65,7 +65,7 @@ public enum Mesher {
         case .ellipsoid:
             guard let s = vec(p.size), s.min() > 0 else { return nil }
             return grid(rows: 25, cols: 41) { i, j in
-                let v = Float(i) / 24 * .pi, u = -Float(j) / 40 * 2 * .pi
+                let v = Float(i) / 24 * .pi, u = Float(j) / 40 * 2 * .pi
                 return SIMD3(sin(v) * cos(u), cos(v), sin(v) * sin(u)) * s / 2
             }
         case .cylinder:
@@ -73,21 +73,21 @@ public enum Mesher {
             let top = max(p.topRadius ?? r, 0), e = min(0.004, r * 0.3, h * 0.3)
             return lathe([[0, -h / 2], [max(r - e, 0), -h / 2], [r, -h / 2 + e], [top, h / 2 - e], [max(top - e, 0), h / 2], [0, h / 2]])
         case .lathe:
-            guard var pts = p.points?.filter({ $0.count >= 2 }), pts.count > 1 else { return nil }
+            guard var pts = p.points?.prefix(400).filter({ $0.count >= 2 && $0.allSatisfy(\.isFinite) }), pts.count > 1 else { return nil }
             if p.smooth ?? true { pts = curve(pts.map { SIMD3($0[0], $0[1], 0) }, closed: false, steps: 8).map { [max($0.x, 0), $0.y] } }
             return lathe(pts)
         case .tube:
-            let raw = p.points?.compactMap(vec) ?? []
+            let raw = p.points?.prefix(400).compactMap(vec) ?? []
             guard raw.count > 1, let r = p.radius, r > 0 else { return nil }
             let closed = p.closed ?? false
             return tube(p.smooth ?? true ? curve(raw, closed: closed, steps: 10) : raw, radius: r, flat: p.flat, closed: closed)
         case .extrude:
-            guard let raw = p.points?.filter({ $0.count >= 2 }), raw.count > 2, let d = p.depth, d > 0 else { return nil }
+            guard let raw = p.points?.prefix(400).filter({ $0.count >= 2 && $0.allSatisfy(\.isFinite) }), raw.count > 2, let d = p.depth, d > 0 else { return nil }
             var o = raw.map { SIMD2($0[0], $0[1]) }
             if p.smooth ?? false { o = curve(o.map { SIMD3($0, 0) }, closed: true, steps: 8).map { SIMD2($0.x, $0.y) } }
             return extrude(o, depth: d)
         case .sheet:
-            guard let rows = p.rows?.map({ $0.compactMap(vec) }), rows.count > 1, let n = rows.first?.count, n > 1,
+            guard let rows = p.rows?.prefix(24).map({ $0.prefix(24).compactMap(vec) }), rows.count > 1, let n = rows.first?.count, n > 1,
                   rows.allSatisfy({ $0.count == n }) else { return nil }
             return sheet(rows, thickness: max(p.thickness ?? 0.01, 0.001))
         }

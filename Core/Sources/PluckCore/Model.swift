@@ -14,6 +14,7 @@ public struct Model: Codable, Sendable, Equatable {
     public struct Camera: Codable, Sendable, Equatable {
         public var yaw: Float
         public var pitch: Float
+        public init(yaw: Float, pitch: Float) { self.yaw = yaw; self.pitch = pitch }
     }
 
     public struct Material: Codable, Sendable, Equatable {
